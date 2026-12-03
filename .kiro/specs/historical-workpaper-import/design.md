@@ -64,8 +64,23 @@ Rules that keep it honest:
   old file are a conflict, not a change of mind — R5.4), `countEveryHit=True` (R5.3) and
   `forgetConflicts=False` (R5.6).
 - R5.5 (idempotent re-run): before committing a file, `FinishHistory` deletes the memory rows
-  whose `Workpaper = "History: <that file>"`, then writes them again. Rows from other sources
-  are not touched.
+  whose `Source = History` **and** `Workpaper = "History: <that file>"`, then writes them again.
+  Rows from other sources are not touched.
+- **Provenance is never relabelled.** Today `RememberOne` overwrites `Workpaper` with the
+  current job whenever it refreshes a row, and a blank Amount counts as "same amount"
+  (Learn:454, 469). So `RememberCore` SHALL leave `Workpaper` and `Source` alone on a row whose
+  `Source = History` (it may still raise `Uses` and `Last Seen`). Otherwise the first reviewed
+  bank row relabels the history rule and the idempotent re-run above creates duplicates.
+- Headings that are not in the chart get a third choice, **Add as new account** (see
+  `../workpaper-v2/requirements.md` V4): the client's old headings become the client's chart.
+
+## Matching fixes this feature depends on (from `../workpaper-v2/`)
+
+- `NormaliseMemo` keeps non-ASCII letters (V3.1), otherwise a Chinese payee has an empty key
+  and `RememberOne` silently skips it.
+- `MemoSignature` caps keys at three words, so "longest prefix" is at most three words, and a
+  spelling variant like `S M CHAN` vs `SM CHAN AND` needs the compact (spaces removed) prefix
+  pass in V3.2.
 
 ## Lookup change (R6.2) in `LearnedCode`
 
@@ -91,7 +106,12 @@ New sheet **History** (after Memory):
 - New config cell `Cfg_HeaderMapPath` on Setup, default `GST_HeaderMap.csv` (same folder rule
   as `Cfg_MemoryPath`).
 - Home: button `0. Eat old workpapers` above `1. Import bank file`; the Guide sheet gets a
-  three-line "Start here with old workpapers" note.
+  three-line "Start here with old workpapers" note. Today the button rows are a fixed array
+  `Array(12,14,…,28)` and the colour rule is `i >= 4` (UI:31, 46): shift the rows and move the
+  Home help text (builder B30), and make the colour rule name-based. `EnsureButtons` only draws
+  on Home, so give `Actions()` a sheet argument for the History buttons.
+- Add `History` to `SHEETS` after Memory (the sheet-order contract test checks the exact list)
+  and a `SHEET_HISTORY` constant in `modGSTW_Table.bas`.
 
 ## Header map file
 
