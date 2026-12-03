@@ -84,8 +84,12 @@ in the chart), and each such question is asked once per client, ever.
 - R5.2 IF there are no unmapped headings THEN the first press SHALL finish in one click.
 - R5.3 The same payee with the same code seen in several rows or files SHALL be one memory
   row whose `Uses` counts the occurrences.
-- R5.4 The same payee with two different codes in the history SHALL be kept as two rows, so
-  the existing lookup shows it as **Review** naming both codes (conflict, never a silent pick).
+- R5.4 The same payee with two different codes in the history SHALL be kept as two rows. On a
+  new statement that payee SHALL land in **Review** with **both codes offered for selection**:
+  `Code` prefilled with the code used more often, and the Reason reading
+  `Choose: 455 Entertainment (10×) or 880 Drawing (1×)`. The accountant picks one (dropdown or
+  typing); that pick is learned as Reviewed for this payee and amount. (Owner decision
+  2026-12-04: never a silent pick.)
 - R5.5 Re-running the import on the same file SHALL NOT double `Uses` or create duplicates.
 - R5.6 Memory written by the history import SHALL NOT delete or overwrite a code a person
   reviewed in a workpaper (`Source = Reviewed/Manual`).

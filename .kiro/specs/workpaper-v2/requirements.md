@@ -30,6 +30,20 @@ Rationale and findings: `design.md` (read it first). IDs are referenced by `task
   range and the heading as the Account name, and write it to the header map.
 - V4.3 Everything else is as in `../historical-workpaper-import/requirements.md`.
 
+## V10 Accounts that need the accountant's judgement (owner decision 2026-12-04)
+- V10.1 `tblCOA` SHALL get a column **Judgement** (`Y`/blank). A chart **keyword** hit on a
+  Judgement account SHALL land in Review, never Coded, with Reason
+  `Accountant decides: <account> (business or private?)`.
+- V10.2 A memory or history hit on the same payee SHALL still code it: the accountant's past
+  decision is the evidence. Example: history coded `AIA LIFE` to Drawing and `AMI INSURANCE` to
+  Insurance, so each comes back the way it was decided.
+- V10.3 The default chart SHALL set Insurance to GST Treatment **Standard** (business general
+  insurance is standard-rated in NZ) with Judgement = Y, and add **Life insurance** (Exempt,
+  Judgement = Y). Whether the company bears it, or it is the owner's private cost (Drawing), is
+  the accountant's call, decided once per payee and then remembered.
+- V10.4 Other default Judgement accounts: Entertainment, Shareholder drawings, Motor vehicle
+  (private use share). The owner can set Y on any client account.
+
 ## Next phase (not for the Kiroween deadline)
 - V5 Client folder `Cfg_ClientFolder` for memory, header map and chart (D2).
 - V6 One memory engine (fold `BuildMemory` into `LearnedCode`), `Uses` in the weight (D3).
