@@ -1,0 +1,29 @@
+# Secrets and credentials — never commit these.
+.env
+.env.*
+*.pem
+*.key
+id_rsa*
+*credential*
+*secret*
+.ssh/
+.aws/
+.gnupg/
+.netrc
+
+# Real client data — never commit.
+*.csv
+!sample-*.csv
+
+# Local build and editor artefacts.
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
+*.tmp
+*.log
+.vscode/
+.idea/
+
+# NOTE: /.kiro must NEVER be added here. Kiroween requires the /.kiro
+# directory at the repo root and disqualifies submissions that hide it.
