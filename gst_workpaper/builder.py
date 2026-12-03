@@ -32,16 +32,18 @@ CODING = "Coding"
 RETURN = "GST101"
 WORKPAPER = "Workpaper"
 CHECKS = "Checks"
+MEMORY = "Memory"
 LLMLOG = "LLMLog"
 AUDIT = "Audit"
 GUIDE = "Guide"
 
-SHEETS = (HOME, SETUP, COA, BANK, CODING, RETURN, WORKPAPER, CHECKS, LLMLOG, AUDIT, GUIDE)
+SHEETS = (HOME, SETUP, COA, BANK, CODING, RETURN, WORKPAPER, CHECKS, MEMORY, LLMLOG, AUDIT, GUIDE)
 
 # --- Table names and columns (VBA looks columns up by these exact headers) ---
 T_COA = "tblCOA"
 T_TX = "tblTx"
 T_CODING = "tblCoding"
+T_MEMORY = "tblMemory"
 
 COA_COLS = ("Code", "Account", "Type", "GST Treatment", "Keywords", "Active", "Notes")
 TX_COLS = ("ID", "Date", "Memo", "Amount", "Balance", "Source", "Fingerprint", "Imported")
@@ -49,6 +51,9 @@ CODING_COLS = (
     "Tx ID", "Date", "Memo", "Amount", "Code", "Account", "Type",
     "GST Treatment", "Taxable", "GST", "Net", "Method", "Confidence",
     "Reason", "Status", "Reviewed By", "Reviewed At",
+)
+MEMORY_COLS = (
+    "Key", "Amount", "Code", "Uses", "Trust", "Source", "Last Seen", "Workpaper", "Sample",
 )
 
 GST_TREATMENTS = ("Standard", "Standard 50%", "Zero", "Exempt", "None")
@@ -251,9 +256,23 @@ def _setup_sheet(wb: Workbook) -> None:
     row = field(row, "Temperature", 0, "Cfg_Temperature", "0.0",
                 "Keep at 0 so the same statement codes the same way every run.")
 
+    row += 1
+    row = block(row, "Learning")
+    row = field(row, "Memory file", "GST_Memory.csv", "Cfg_MemoryPath", None,
+                "Where learned codes live. A bare file name sits beside the workbook; a full path lets "
+                "every job for this client share one memory.")
+    learn_auto_row = row
+    row = field(row, "Learn automatically", "Y", "Cfg_LearnAuto", None,
+                "Y adds reviewed, hand-typed and accepted LLM codes to the memory file on every build. "
+                "Set N to keep this workbook from teaching the file.")
+
     order_dv = DataValidation(type="list", formula1='"DMY,MDY,Auto"', allow_blank=False)
     ws.add_data_validation(order_dv)
     order_dv.add("C12")
+
+    learn_dv = DataValidation(type="list", formula1='"Y,N"', allow_blank=False)
+    ws.add_data_validation(learn_dv)
+    learn_dv.add(f"C{learn_auto_row}")
 
     row += 1
     ws.cell(row=row, column=2, value="Notes").font = Font(name="Calibri", size=11, bold=True, color=ACCENT)
@@ -330,8 +349,9 @@ def _home_sheet(wb: Workbook) -> None:
         "",
         "1. Import bank file - reads the CSV, refuses duplicates, then codes with the rules and",
         "   rebuilds the workpaper in the same click. No second button to remember.",
-        "2. Auto-code - re-run supplier memory and chart keywords after a manual correction.",
-        "3. LLM code - the model codes only the rows the rules could not prove, in batches.",
+        "2. Auto-code - this workbook's payee memory, then codes learned from earlier workpapers, then",
+        "   chart keywords. A learned code is marked Method = Learned, so the evidence stays visible.",
+        "3. LLM code - the model codes only rows the rules could not prove and the memory has not seen.",
         "4. Build workpaper - rewrites the summary, the needs-attention list and the checks.",
         "",
         "Cells with a green fill are inputs. Everything else is calculated or written by the macros.",
@@ -633,6 +653,33 @@ def _checks_sheet(wb: Workbook) -> str:
     return f"A{header_row}:D{last}"
 
 
+def _memory_sheet(wb: Workbook) -> None:
+    ws = wb.create_sheet(MEMORY)
+    ws.sheet_properties.tabColor = "7C3AED"
+    ws.sheet_view.showGridLines = False
+    ws["A1"] = "Learned codes"
+    ws["A1"].font = TITLE_FONT
+    ws["A2"] = ("Reviewed, hand-typed and accepted LLM codes are remembered here and in the memory file "
+                "beside the workbook. Auto-code asks this list before the LLM, so a supplier coded once "
+                "is coded again without a call. Delete a row to forget a supplier; a blank Amount "
+                "means the code applies whatever the amount.")
+    ws["A2"].font = NOTE_FONT
+    ws["A2"].alignment = Alignment(wrap_text=True, vertical="center")
+    ws.merge_cells("A2:I2")
+    ws.row_dimensions[2].height = 40
+
+    header_row = 4
+    _header_row(ws, header_row, MEMORY_COLS, width={
+        "Key": 34, "Amount": 12, "Code": 9, "Uses": 7, "Trust": 7, "Source": 10,
+        "Last Seen": 12, "Workpaper": 30, "Sample": 56,
+    })
+    for c in range(1, len(MEMORY_COLS) + 1):
+        ws.cell(row=header_row + 1, column=c).fill = PAPER_FILL
+    ws.cell(row=header_row + 1, column=2).number_format = MONEY
+    _add_table(ws, T_MEMORY, f"A{header_row}:I{header_row + 1}", style="TableStyleLight9")
+    ws.freeze_panes = f"A{header_row + 1}"
+
+
 def _log_sheet(wb: Workbook, name: str, title: str, columns: tuple, widths: dict) -> None:
     ws = wb.create_sheet(name)
     ws.sheet_properties.tabColor = "94A3B8"
@@ -669,6 +716,13 @@ def _guide_sheet(wb: Workbook) -> None:
         ("Security", "The key lives on Setup and only on Setup. Clear it before the workbook leaves your machine; "
                      "the Clear API key button does that in one click."),
     ]
+    sections.append(("Learning", "Reviewed, hand-typed and accepted LLM codes are written to the memory file "
+                                  "named on Setup (GST_Memory.csv beside the workbook by default). The next "
+                                  "workpaper loads that file before anything else, so a supplier coded once is "
+                                  "coded again without the LLM. A payee with two different codes from different "
+                                  "jobs comes back as Review with both codes named; a correction inside the "
+                                  "same job replaces that job's entry."))
+
     row = 4
     for title, body in sections:
         cell = ws.cell(row=row, column=2, value=title)
@@ -709,6 +763,7 @@ def build_workbook(
     _return_sheet(wb)
     _workpaper_sheet(wb)
     _checks_sheet(wb)
+    _memory_sheet(wb)
     _log_sheet(wb, LLMLOG, "LLM request log", (
         "Request", "Timestamp", "Model", "Rows", "Prompt tokens", "Completion tokens",
         "Latency ms", "HTTP", "Response hash", "Note",

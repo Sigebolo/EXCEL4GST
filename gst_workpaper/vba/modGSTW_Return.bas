@@ -228,8 +228,22 @@ Public Function BuildWorkpaper() As String
     Recalculate
     AuditLog "Workpaper", built & " account row(s) rebuilt, " & uncoded & " uncoded transaction(s)"
 
+    ' Persist what this job taught us, so the next period starts ahead. A
+    ' read-only folder or a missing script runtime must never fail a build.
+    Dim learned As String
+    If UCase$(CfgText("Cfg_LearnAuto")) <> "N" Then
+        On Error Resume Next
+        learned = LearnFromWorkpaper()
+        If Err.Number <> 0 Then
+            Err.Clear
+            learned = ""
+        End If
+        On Error GoTo 0
+    End If
+
     BuildWorkpaper = "Workpaper rebuilt: " & built & " account(s)." & vbCrLf & _
         IIf(uncoded = 0, "Every transaction is coded.", uncoded & " transaction(s) are still uncoded - the summary is incomplete until they are.")
+    If Len(learned) > 0 Then BuildWorkpaper = BuildWorkpaper & vbCrLf & vbCrLf & learned
 End Function
 
 Private Function GrandTotalFormula(ByVal ws As Worksheet, ByVal firstRow As Long, ByVal lastRow As Long) As String

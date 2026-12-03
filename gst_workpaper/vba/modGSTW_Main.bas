@@ -162,6 +162,25 @@ Fail:
     ReportError "Mark reviewed", Err.Description
 End Sub
 
+Public Sub GSTW_LearnNow()
+    Dim result As String
+
+    On Error GoTo Fail
+    BusyBegin
+    ' Uses the Memory sheet as it stands, so a row deleted there is really
+    ' forgotten instead of being reloaded from the file.
+    result = LearnFromWorkpaper()
+    BusyEnd
+
+    ShowSummary "Learn", result
+    RefreshStatus
+    Exit Sub
+
+Fail:
+    BusyEnd
+    ReportError "Learn from this workpaper", Err.Description
+End Sub
+
 Public Sub GSTW_ClearKey()
     If Not Confirm("Remove the API key from this workbook?" & vbCrLf & vbCrLf & _
                    "The key is stored only in Setup. Clearing it is safe once the coding is done, " & _

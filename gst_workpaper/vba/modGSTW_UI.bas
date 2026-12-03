@@ -28,10 +28,10 @@ Public Sub EnsureButtons()
         End If
     Next i
 
-    rowsWithButtons = Array(12, 14, 16, 18, 20, 22, 24, 26)
+    rowsWithButtons = Array(12, 14, 16, 18, 20, 22, 24, 26, 28)
     For i = LBound(rowsWithButtons) To UBound(rowsWithButtons)
         ws.Rows(rowsWithButtons(i)).RowHeight = 24
-        If rowsWithButtons(i) < 26 Then ws.Rows(rowsWithButtons(i) + 1).RowHeight = 8
+        If rowsWithButtons(i) < 28 Then ws.Rows(rowsWithButtons(i) + 1).RowHeight = 8
     Next i
 
     spec = Actions()
@@ -73,6 +73,7 @@ Private Function Actions() As Variant
         Array("4   Build workpaper and checks", "GSTW_BuildWorkpaper"), _
         Array("Run steps 2-4", "GSTW_RunAll"), _
         Array("Mark selected rows as reviewed", "GSTW_MarkReviewed"), _
+        Array("Learn from this workpaper", "GSTW_LearnNow"), _
         Array("Clear the API key from this workbook", "GSTW_ClearKey"), _
         Array("Recalculate", "GSTW_Recalc"))
 End Function

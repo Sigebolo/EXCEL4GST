@@ -26,9 +26,9 @@ already done.
 | Step | What happens |
 | --- | --- |
 | 1 Import | Reads the CSV/TSV as the bank exported it. Sniffs the delimiter, finds the header row, normalises `16/05/2025`, `16-Mar-25`, `$1,234.56`, `(45.00)`, debit/credit pairs. Refuses a line it has already imported. Writes `Bank` and a matching `Coding` row, then runs the rules and rebuilds the workpaper. |
-| 2 Auto-code | Codes a payee the way it was coded earlier in the same workbook, then scores the chart keywords. A line out of the bank cannot be income; a line in cannot be a purchase, unless the memo says refund. Low confidence becomes **Review**, not **Coded**. |
+| 2 Auto-code | Codes a payee the way it was coded earlier in the same workbook, then the way earlier workpapers coded it (the memory file), then scores the chart keywords. A line out of the bank cannot be income; a line in cannot be a purchase, unless the memo says refund. Low confidence becomes **Review**, not **Coded**. |
 | 3 LLM code | Sends only the uncoded rows, in batches, to the endpoint in Setup. The model may only return a code that exists in the chart; anything else is discarded. Replies are logged with model, tokens, latency and a hash. |
-| 4 Build | Rebuilds the account summary from the tables and refreshes GST101. Sets the print area from the rows it wrote. Runs the checks summary. |
+| 4 Build | Rebuilds the account summary from the tables and refreshes GST101. Sets the print area from the rows it wrote. Runs the checks summary and, if `Learn automatically` is Y, saves what the job taught to the memory file. |
 
 ## The one setting: the API key
 
@@ -47,6 +47,9 @@ already done.
 - A payee coded in this workbook is coded the same way next time. The same payee
   and the same amount (a standing order, a subscription) score higher than the payee
   alone, so one-off purchases do not inherit a subscription's account.
+- A payee coded in a *previous* workpaper is coded again from the memory file, before
+  the chart and before the LLM. The second period sends fewer rows, and a supplier the
+  client uses every month costs nothing after the first time.
 - Keywords match whole words, and a longer keyword beats a shorter one: `z energy`
   is stronger than `z`, and `rates` no longer matches `corporate`.
 - The rule engine gives each uncoded row its top three candidate accounts, and the
@@ -54,6 +57,28 @@ already done.
 - The workpaper lists what is not ready, largest amount first, so review starts
   where the risk is.
 - Low confidence never becomes Coded: it becomes Review, with the reason attached.
+
+## Learning across workpapers
+
+`Memory` is the list; the file named on **Setup > Memory file** (`GST_Memory.csv` beside the
+workbook by default) is what carries it to the next job. The macros load that file before
+auto-coding and rewrite it on every build, so the knowledge lives with the client's
+workpapers rather than inside one workbook.
+
+| What | Detail |
+| --- | --- |
+| Learned | a row marked reviewed; a code typed by hand; an LLM answer with confidence ≥ 0.9. |
+| Not learned | rule hits, within-workbook memory hits and codes that were themselves learned — they would only echo the workbook back to itself. |
+| Match | the payee signature is enough to code a row, but the same amount scores three times higher and lifts confidence. A row with a blank Amount applies to any amount. |
+| Trust | a human entry outranks an LLM entry. A learned hit is `Method = Learned` with the count and date in Reason. |
+| Disagreement | two different codes for one payee from different jobs does not pick a winner: the row comes back as **Review** naming both codes. Choosing one and marking it reviewed settles that payee and amount. |
+| Correction | changing a code and rebuilding replaces that job's entry instead of creating a conflict. |
+| Forget | delete the row on `Memory` (and save by running Learn or Build), or edit/delete the CSV. A `.bak` of the previous file is kept. |
+| Privacy | the file holds payee text and codes only — no amounts beyond the transaction, no bank data, no API key. It stays on the machine. |
+
+Set **Setup > Learn automatically** to `N` for a workbook that must not teach the shared
+file (for example, a trial run). The file is UTF-8, one header row plus one row per
+remembered code, and is safe to open in Excel for a look.
 
 ## GST treatment
 
@@ -98,8 +123,8 @@ A macro-enabled file cannot be compiled on Linux, so the packager serves a kit
 (or a real `.xlsm` when Excel COM is available on the host).
 
 ```bash
-python -m aixero.gst_workpaper.kit --out dist --client "Acme Ltd" --start 2025-04-01 --end 2025-06-30
-python -m pytest AI_CA_Web/backend/tests/test_gst_workpaper_vba.py
+python -m gst_workpaper.kit --out dist --client "Acme Ltd" --start 2025-04-01 --end 2025-06-30
+python -m pytest tests/test_contract.py
 ```
 
 Files:
@@ -111,8 +136,9 @@ aixero/gst_workpaper/
   Install-GST-Workpaper.ps1  imports the VBA, stores the key, saves .xlsm
   vba/modGSTW_Table.bas      tables, config, helpers
   vba/modGSTW_Import.bas     CSV import, date/amount parsing, dedupe
-  vba/modGSTW_Rules.bas      payee memory and keyword coding
+  vba/modGSTW_Rules.bas      payee memory, learned codes, keyword coding
   vba/modGSTW_LLM.bas        batching, HTTP, validation, logging
+  vba/modGSTW_Learn.bas      cross-workpaper memory: load, match, learn, save
   vba/modGSTW_Return.bas     workpaper summary
   vba/modGSTW_Checks.bas     checks summary
   vba/modGSTW_Audit.bas      audit trail and hashing

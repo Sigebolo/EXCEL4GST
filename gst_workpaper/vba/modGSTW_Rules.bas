@@ -5,17 +5,21 @@ Option Explicit
 ' 1. a payee already coded in this workbook, with the same amount, is coded the
 '    same way (memory, highest confidence);
 ' 2. the same payee is coded the same way (memory);
-' 3. otherwise the chart keywords are scored, whole words only, and the most
+' 3. otherwise the memory file written by earlier workpapers is asked: a payee
+'    the accountant already coded is coded the same way, with an exact amount
+'    scoring higher than the payee alone;
+' 4. otherwise the chart keywords are scored, whole words only, and the most
 '    specific account wins.
 ' Anything the rules cannot separate stays uncoded for the LLM or the
 ' accountant. Every result carries its Method, so a reviewer can tell a proof
-' from a guess.
+' from a guess - Memory means this workbook, Learned means an earlier job.
 
 Public Function AutoCode() As String
     Dim coding As ListObject
     Dim coa As ListObject
     Dim i As Long
     Dim codedByMemory As Long
+    Dim codedByLearned As Long
     Dim codedByRule As Long
     Dim leftUncoded As Long
     Dim memo As String
@@ -36,6 +40,9 @@ Public Function AutoCode() As String
     Set memory = BuildMemory(coding, False)
     Set exactMemory = BuildMemory(coding, True)
     Set chart = BuildChart(coa)
+
+    ' Load the codes earlier workpapers taught us, once per session.
+    EnsureMemoryLoaded
 
     Say "Scoring " & DataRows(coding) & " rows against the chart..."
 
@@ -62,8 +69,14 @@ Public Function AutoCode() As String
                     reason = "Same payee coded earlier in this workbook"
                     method = "Memory"
                 Else
-                    ScoreChart chart, memo, amount, suggestion, confidence, reason
-                    If Len(suggestion) > 0 Then method = "Rule"
+                    ' What previous workpapers decided for this payee.
+                    suggestion = LearnedCode(signature, amount, confidence, reason)
+                    If Len(suggestion) > 0 Then
+                        method = "Learned"
+                    Else
+                        ScoreChart chart, memo, amount, suggestion, confidence, reason
+                        If Len(suggestion) > 0 Then method = "Rule"
+                    End If
                 End If
 
                 If Len(suggestion) > 0 Then
@@ -76,6 +89,8 @@ Public Function AutoCode() As String
                     SetCell coding, i, "Status", status
                     If method = "Memory" Then
                         codedByMemory = codedByMemory + 1
+                    ElseIf method = "Learned" Then
+                        codedByLearned = codedByLearned + 1
                     Else
                         codedByRule = codedByRule + 1
                     End If
@@ -87,11 +102,13 @@ Public Function AutoCode() As String
     Next i
 
     Recalculate
-    AuditLog "Auto-code", codedByMemory & " by payee memory, " & codedByRule & _
+    AuditLog "Auto-code", codedByMemory & " by payee memory, " & codedByLearned & _
+             " from earlier workpapers, " & codedByRule & _
              " by chart keyword, " & leftUncoded & " left for the LLM or review"
 
-    AutoCode = "Rules coded " & (codedByMemory + codedByRule) & " row(s)." & vbCrLf & _
+    AutoCode = "Rules coded " & (codedByMemory + codedByLearned + codedByRule) & " row(s)." & vbCrLf & _
                "  " & codedByMemory & " from a payee already coded in this workbook" & vbCrLf & _
+               "  " & codedByLearned & " from a code an earlier workpaper learned" & vbCrLf & _
                "  " & codedByRule & " from chart keywords" & vbCrLf & _
                "  " & leftUncoded & " still uncoded" & vbCrLf & vbCrLf & _
                "Next: LLM code for the leftovers, or code them by hand."

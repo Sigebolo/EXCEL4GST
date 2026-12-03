@@ -46,11 +46,14 @@ bank CSV ──► Import ──► Coding ──► Workpaper ──► GST101 
 1. Export the statement as CSV (BNZ / ANZ / ASB) and open the generated workbook.
 2. **Import** normalises dates and amounts, refuses duplicate lines by fingerprint, then runs
    the rules and rebuilds the workpaper in the same click.
-3. **Rules** code what they can prove: payee memory, whole-word chart keywords, a
-   debit/credit guard. Low confidence becomes **Review**, never Coded.
-4. **LLM** codes only the leftovers, in batches, with the top candidate accounts attached. A
+3. **Rules** code what they can prove: this workbook's payee memory, then codes learned from
+   earlier workpapers, then whole-word chart keywords and a debit/credit guard. Low
+   confidence becomes **Review**, never Coded.
+4. **Learning** writes every reviewed, hand-typed or accepted LLM code to a small memory file
+   beside the workbook, so the next period codes the same supplier without a model call.
+5. **LLM** codes only the leftovers, in batches, with the top candidate accounts attached. A
    code that is not in the chart is discarded; the model never decides GST treatment.
-5. **GST101** boxes are formulas over the coding table, and eleven checks must pass before
+6. **GST101** boxes are formulas over the coding table, and eleven checks must pass before
    filing — including opening balance plus movement equals the printed closing balance.
 
 ## Quick start
@@ -134,7 +137,9 @@ python -m pytest -q
 The VBA cannot run on Linux (the VBA project is a binary OLE part), so the tests pin the
 workbook contract the macros rely on: sheets, tables, defined names, table-driven box
 formulas, an empty key, the kit contents, `Option Explicit`, text stored as text (no formula
-injection), and every column and `Cfg_*` name the macros address by header text.
+injection), every column and `Cfg_*` name the macros address by header text, and the
+learning contract — the Memory table, its CSV header, and the rule that a learned code is
+its own Method rather than a rule hit.
 
 ## Acceptance on Windows
 

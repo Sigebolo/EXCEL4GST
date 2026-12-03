@@ -56,6 +56,7 @@ Unblock before extracting if the macros are disabled with no prompt.
 | COA | 30 chart rows, treatments only Standard / Standard 50% / Zero / Exempt / None |
 | Coding | One empty template row with formulas in Account, Type, Treatment, Taxable, GST, Net |
 | Bank | Header row only (one blank body row is normal before the first import) |
+| Memory | Header row and one blank row; Setup shows **Memory file** and **Learn automatically = Y** |
 
 ## 4. Import the statement
 
@@ -83,10 +84,32 @@ Then check the workbook, not just the message:
 
 Import already ran the rules. Check:
 
-- every row has a Method (`Memory`, `Rule` or blank), Confidence and Reason;
+- every row has a Method (`Memory`, `Learned`, `Rule` or blank), Confidence and Reason;
 - low-confidence rows are `Review`, never `Coded`;
 - no row is `Coded` with an empty Code;
 - code one row by hand, run **2. Auto-code** again, and confirm the manual choice survives.
+
+## 5b. Learning across workpapers
+
+This is the feature that makes the second period cheaper than the first.
+
+1. Select a few coded rows on Coding, press **Mark selected rows as reviewed**, then
+   Home > **4. Build workpaper**. Expect the build message to end with
+   `Learning: N new, M refreshed` and `N code(s) saved to <folder>\GST_Memory.csv`.
+2. Open **Memory**: one row per reviewed payee with Code, Uses, Trust, Source, Last Seen and
+   this job's label. Open the CSV in Notepad: UTF-8, one comment line, one header row.
+3. Second job: copy the kit to a new folder, **keeping `GST_Memory.csv` beside the new
+   workbook**, import the same statement. Expect those rows to carry `Method = Learned`, and
+   **3. LLM code** to report fewer uncoded rows (ideally none).
+4. Disagreement: open `GST_Memory.csv`, duplicate a row and change the copy's Code to a
+   different account that exists in the chart, save. Open a new job with that file beside it
+   and import: expect **Review** with `Remembered codes disagree for this payee (A and B)` -
+   never a silent pick. Choose one code, mark the row reviewed and build: the other row must
+   disappear from Memory, and a fresh import must code cleanly.
+5. Forget: delete that row on Memory, press **Learn from this workpaper**, and confirm the
+   row is gone from the CSV and stays gone after the next import.
+6. Opt out: set **Learn automatically = N**, code a new supplier, build. The CSV must not
+   change, and no new row may appear on Memory.
 
 ## 6. LLM step
 
@@ -136,6 +159,9 @@ the sample CSV ten times with distinct balances.
 | No blank placeholder row | | screenshot of row 5 on Bank/Coding |
 | Duplicate re-import refused | | second import message |
 | Rules method/confidence/reason | | screenshot of a few rows |
+| Learned on the second job | | Method = Learned + LLM row count |
+| Conflict becomes Review | | reason text naming both codes |
+| Forget and opt-out leave the file alone | | CSV before/after |
 | LLM batch + LLMLog hash | | screenshot, redact key |
 | Invalid key handled | | message text |
 | Boxes tie to hand calc | | three rows + working |

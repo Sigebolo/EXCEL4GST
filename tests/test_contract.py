@@ -37,6 +37,7 @@ def test_tables_are_named_and_present(workbook):
         builder.BANK: "tblTx",
         builder.CODING: "tblCoding",
         builder.CHECKS: "tblChecks",
+        builder.MEMORY: "tblMemory",
         builder.LLMLOG: "tblLLMLog",
         builder.AUDIT: "tblAudit",
     }
@@ -133,6 +134,7 @@ def test_download_is_a_kit_off_windows_and_carries_no_key(tmp_path):
             assert "GST_Workpaper_VBA/README.md" in names
             assert "GST_Workpaper_VBA/Install-GST-Workpaper.ps1" in names
             assert "GST_Workpaper_VBA/vba/modGSTW_LLM.bas" in names
+            assert "GST_Workpaper_VBA/vba/modGSTW_Learn.bas" in names
             workbook_name = next(n for n in names if n.endswith(".xlsx"))
             assert workbook_name.startswith("GST_Workpaper_VBA/")
 
@@ -324,3 +326,75 @@ def test_kit_refuses_to_ship_without_vba_sources(tmp_path, monkeypatch):
     monkeypatch.setattr(kit, "VBA_DIR", tmp_path)  # empty: no .bas, no .cls
     with pytest.raises(RuntimeError, match="No VBA modules"):
         kit.build_download(client=CLIENT, period=PERIOD, out_dir=tmp_path / "out")
+
+
+# --- Learning across workpapers --------------------------------------------
+
+def test_memory_sheet_is_ready_for_the_macros(workbook):
+    """The macros merge into this table, so its headers and its blank row are
+    part of the contract, not decoration."""
+    assert builder.MEMORY in workbook.sheetnames
+    ws = workbook[builder.MEMORY]
+    table = ws.tables["tblMemory"]
+    assert [c.name for c in table.tableColumns] == list(builder.MEMORY_COLS)
+    assert table.ref == "A4:I5"
+    assert ws["A4"].value == "Key"
+    assert all(ws.cell(row=5, column=c).value is None for c in range(1, 10))
+
+
+def test_setup_carries_the_learning_settings(workbook):
+    names = set(workbook.defined_names.keys())
+    assert {"Cfg_MemoryPath", "Cfg_LearnAuto"} <= names
+    assert _named_cell(workbook, "Cfg_MemoryPath").value == "GST_Memory.csv"
+    assert _named_cell(workbook, "Cfg_LearnAuto").value == "Y"
+
+    setup = workbook[builder.SETUP]
+    for name, label in (("Cfg_MemoryPath", "Memory file"), ("Cfg_LearnAuto", "Learn automatically")):
+        cell = _named_cell(workbook, name)
+        assert setup.cell(row=cell.row, column=cell.column - 1).value == label, name
+
+
+def test_learning_is_wired_into_coding_and_build():
+    """Learning must not be a sheet nobody reads: rules consult it before the
+    chart, and every build persists what the job taught."""
+    learn = (kit.VBA_DIR / "modGSTW_Learn.bas").read_text(encoding="utf-8")
+    rules = (kit.VBA_DIR / "modGSTW_Rules.bas").read_text(encoding="utf-8")
+    build = (kit.VBA_DIR / "modGSTW_Return.bas").read_text(encoding="utf-8")
+    main = (kit.VBA_DIR / "modGSTW_Main.bas").read_text(encoding="utf-8")
+    ui = (kit.VBA_DIR / "modGSTW_UI.bas").read_text(encoding="utf-8")
+
+    assert "Public Function LearnedCode" in learn
+    assert "Public Function SaveMemory" in learn
+    assert "LearnedCode(" in rules and 'method = "Learned"' in rules
+    assert "LearnFromWorkpaper" in build and "Cfg_LearnAuto" in build
+    assert "Public Sub GSTW_LearnNow" in main
+    assert '"GSTW_LearnNow"' in ui
+
+
+def test_the_memory_file_contract_matches_what_is_read_back():
+    """The CSV header written must be the set of columns the reader asks for,
+    or a saved memory silently loads empty on the next workpaper."""
+    learn = (kit.VBA_DIR / "modGSTW_Learn.bas").read_text(encoding="utf-8")
+    header_call = re.search(r'CsvLine\(Array\("Key".*?\)\)', learn, re.S)
+    assert header_call, "the memory writer has no header row"
+    assert set(re.findall(r'"([^"]+)"', header_call.group(0))) == set(builder.MEMORY_COLS)
+
+    read_names = set(re.findall(r'FieldAt\(fields, map, "([^"]+)"\)', learn))
+    assert read_names, "the memory reader names no columns"
+    assert read_names <= {c.lower() for c in builder.MEMORY_COLS}, read_names
+
+
+def test_a_learned_code_is_evidence_not_a_guess():
+    """Human entries must outrank LLM entries, a disagreeing pair must land in
+    Review rather than pick a winner, and learned hits must not be re-learned."""
+    learn = (kit.VBA_DIR / "modGSTW_Learn.bas").read_text(encoding="utf-8")
+    assert "TRUST_REVIEWED As Long = 2" in learn
+    assert "TRUST_LLM As Long = 1" in learn
+    assert "MIN_LEARN_CONFIDENCE As Double = 0.9" in learn
+    assert "secondWeight * 1.5" in learn
+    assert "confidence = 0.5" in learn
+    assert "StrComp(CellText(lo, i, \"Workpaper\"), job, vbTextCompare) = 0" in learn
+    # Only a human decision or an accepted LLM answer is learned; rule and
+    # memory hits would just echo the workbook back into the file.
+    assert 'UCase$(CellText(coding, i, "Method")) = "MANUAL"' in learn
+    assert 'UCase$(CellText(coding, i, "Method")) = "LLM"' in learn
