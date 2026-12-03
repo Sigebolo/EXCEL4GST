@@ -3,7 +3,7 @@
 ## Shape
 
 ```
-aixero/gst_workpaper/
+gst_workpaper/
   builder.py        workbook shell (openpyxl) — the contract in code
   kit.py            packaging: .xlsm via Excel COM, else zip kit
   vba/              macros as text, one module per responsibility
@@ -59,7 +59,7 @@ bank CSV → Import → Bank.tblTx + Coding.tblCoding (Uncoded)
 
 ## Testing
 
-`AI_CA_Web/backend/tests/test_gst_workpaper_vba.py` pins the contract: sheets, tables, named
+`tests/test_contract.py` pins the contract: sheets, tables, named
 cells, table-driven formulas, empty key, kit contents, `Option Explicit`, sheet constants and
 the absence of the old notebook's broken sheet references. VBA is reviewed statically because
 it cannot execute on the build host.

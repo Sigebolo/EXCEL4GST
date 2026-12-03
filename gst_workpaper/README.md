@@ -130,7 +130,7 @@ python -m pytest tests/test_contract.py
 Files:
 
 ```
-aixero/gst_workpaper/
+gst_workpaper/
   builder.py                 workbook shell: sheets, tables, formulas, names
   kit.py                     download packaging (.xlsm or kit zip)
   Install-GST-Workpaper.ps1  imports the VBA, stores the key, saves .xlsm

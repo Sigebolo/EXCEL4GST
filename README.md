@@ -81,14 +81,36 @@ The full user guide is [`gst_workpaper/README.md`](gst_workpaper/README.md).
 
 ## How Kiro was used
 
-This project is developed with **Kiro** using spec-driven development:
+The project is built spec-first with **Kiro** (Kiro CLI for specs, hooks and the repo guard;
+the same `.kiro/` files load in the Kiro IDE). Everything below is in `/.kiro`, which is never
+git-ignored.
 
-- **Specs** — `.kiro/specs/excel-ai-gst-workpaper/` holds the repair requirements;
-  `.kiro/specs/gst-workpaper-vba/` holds the rebuild's requirements, design and tasks.
-- **Steering** — `.kiro/steering/` carries the product, tech and structure rules: public
-  repo, Excel-only, no secrets, no Abacus code, original file untouched, plus the GST/box
-  contracts the agent must not break.
-- **Hooks** — a guardrail hook is not committed yet; when it lands it goes in `.kiro/hooks/`.
+- **Spec-driven development** — each feature has `requirements.md` (EARS statements with IDs)
+  → `design.md` (which module, which existing function is reused) → `tasks.md` (each task
+  names the requirement IDs it closes):
+  - `.kiro/specs/excel-ai-gst-workpaper/` — the failure analysis of the 2024 workbook, used as
+    the repair specification;
+  - `.kiro/specs/gst-workpaper-vba/` — the rebuild: workbook shell, rules, LLM bridge, learning;
+  - `.kiro/specs/historical-workpaper-import/` — "Eat old workpapers": read years of
+    hand-coded horizontal or vertical workpapers into memory in one click;
+  - `.kiro/specs/send-and-file/` — email the workpaper for review, open myIR to file.
+- **Steering** — `.kiro/steering/` keeps the agent inside the owner's rules on every turn:
+  public repo, Excel-only, no credentials, no product code, the original file is never touched,
+  and the GST101 box contract (tables, `Cfg_*` names, Box formulas) that the macros depend on.
+- **Agent hooks** (`.kiro/hooks/`, v1 format):
+  - `Stop` hooks run `scripts/kiro_guard.py` and the contract tests, so the agent cannot end a
+    turn with a leaked token, a client CSV, product source paths or a red contract. The guard
+    has `--selftest`, which plants one violation per rule and proves each one still fires; on
+    its first run it caught product paths left in two docs, which were fixed.
+  - `PostFileSave` on any VBA/Python file re-runs the contract tests; a second `PostFileSave`
+    hook asks the agent to review the edited VBA module against the steering rules (no
+    hard-coded sheet names or ranges, `Option Explicit`, key only in `Cfg_LLMKey`).
+  - `PostFileSave` on a `requirements.md` makes the agent bring `design.md` and `tasks.md` back
+    in line before any code changes (specs before code).
+  - `PostFileCreate` scans every new file before it can be staged.
+- **Why this matters for a VBA project** — the macros cannot run on the build host, so the
+  contract the VBA addresses (sheet, table, column and name strings) is pinned by tests, and
+  the hooks make those tests and the guard run without anyone remembering to.
 
 ## Repository layout
 

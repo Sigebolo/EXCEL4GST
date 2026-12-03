@@ -1,0 +1,25 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "spec-sync-on-requirements-change",
+      "description": "Specs are written before code. When a requirements file changes, the agent re-reads it and brings design.md and tasks.md of the same spec back in line before touching code.",
+      "trigger": "PostFileSave",
+      "matcher": "\\.kiro[\\\\/]specs[\\\\/].*[\\\\/]requirements\\.md$",
+      "action": {
+        "type": "agent",
+        "prompt": "A requirements.md under .kiro/specs/ just changed. Before any code change: (1) list the requirement IDs that were added, removed or reworded; (2) update design.md and tasks.md in the same spec folder so every requirement ID is covered by a design section and at least one task, and no task points at a removed requirement; (3) mark tasks whose acceptance changed as not done. Do not edit VBA or Python in this step."
+      }
+    },
+    {
+      "name": "vba-module-review",
+      "description": "Every VBA module edit is checked against the rules that broke the 2024 workbook.",
+      "trigger": "PostFileSave",
+      "matcher": "gst_workpaper[\\\\/]vba[\\\\/].*\\.(bas|cls)$",
+      "action": {
+        "type": "agent",
+        "prompt": "A VBA module was just saved. Check the change against .kiro/steering/tech.md and .kiro/steering/gst-workpaper.md: Option Explicit present; no hard-coded sheet name string, sheet index, sum range or last-row constant (resolve through RequireSheet/RequireTbl and Cfg_* names); no write of the API key outside Cfg_LLMKey; errors report which step failed and say whether data changed; matching reuses MemoSignature/LearnedCode instead of a second implementation. Report violations with line numbers and fix them."
+      }
+    }
+  ]
+}
