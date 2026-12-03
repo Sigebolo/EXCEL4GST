@@ -1,0 +1,26 @@
+{
+  "hooks": [
+    {
+      "action": "block commit with a message naming the offending file",
+      "checks": [
+        "no file matching *.env, *credential*, *secret*, *.pem, *.key, id_rsa*",
+        "no file under .ssh/, .aws/, .gnupg/",
+        "no content matching password, api_key, bearer, token patterns in staged files",
+        "no Abacus product source paths"
+      ],
+      "description": "Block secrets, credentials, real client data, and Abacus product code from ever entering this public repo.",
+      "event": "pre-commit",
+      "name": "guardrails-pre-commit"
+    },
+    {
+      "action": "block commit with a message naming the missing check",
+      "checks": [
+        ".kiro/ exists at repo root",
+        ".gitignore does not contain .kiro"
+      ],
+      "description": "The /.kiro directory must exist at the repo root and must never be git-ignored (Kiroween requirement).",
+      "event": "pre-commit",
+      "name": "kiro-dir-guard"
+    }
+  ]
+}
