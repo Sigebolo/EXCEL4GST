@@ -24,6 +24,9 @@ Thumbs.db
 *.log
 .vscode/
 .idea/
+dist/
+.pytest_cache/
+*.xlsm
 
 # NOTE: /.kiro must NEVER be added here. Kiroween requires the /.kiro
 # directory at the repo root and disqualifies submissions that hide it.

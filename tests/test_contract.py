@@ -1,0 +1,326 @@
+"""Excel+VBA GST workpaper kit (issue #1119).
+
+The macros cannot be executed on Linux, so these tests pin the contract the
+VBA depends on: sheets, tables, named cells, table-driven formulas, and a kit
+that never ships an API key. Any drift here breaks the macros, not just a test.
+"""
+
+import re
+import zipfile
+
+import pytest
+from openpyxl import load_workbook
+from openpyxl.utils import column_index_from_string
+
+from gst_workpaper import builder, kit
+
+CLIENT = {"name": "Acme Ltd", "gst_number": "123-456-789"}
+PERIOD = ("2025-04-01", "2025-06-30")
+
+
+@pytest.fixture
+def workbook(tmp_path):
+    path = builder.build_workbook(
+        tmp_path / "workpaper.xlsx", client=CLIENT, period=PERIOD
+    )
+    return load_workbook(path)
+
+
+def test_workbook_has_the_sheets_the_macros_expect(workbook):
+    assert workbook.sheetnames == list(builder.SHEETS)
+    assert workbook[builder.HOME]["B3"].value == "=Cfg_ClientName"
+
+
+def test_tables_are_named_and_present(workbook):
+    expected = {
+        builder.COA: "tblCOA",
+        builder.BANK: "tblTx",
+        builder.CODING: "tblCoding",
+        builder.CHECKS: "tblChecks",
+        builder.LLMLOG: "tblLLMLog",
+        builder.AUDIT: "tblAudit",
+    }
+    for sheet_name, table_name in expected.items():
+        tables = {table.name for table in workbook[sheet_name].tables.values()}
+        assert table_name in tables, f"{table_name} missing from {sheet_name}"
+
+
+def test_config_names_and_boxes_are_defined(workbook):
+    names = set(workbook.defined_names.keys())
+    required = {
+        "Cfg_ClientName", "Cfg_GSTNumber", "Cfg_PeriodStart", "Cfg_PeriodEnd",
+        "Cfg_GSTRate", "Cfg_LLMEndpoint", "Cfg_LLMModel", "Cfg_LLMKey",
+        "Cfg_LLMBatch", "Cfg_MaxRows", "Cfg_MinConfidence", "Cfg_Temperature",
+        "Box5", "Box6", "Box8", "Box9", "Box10", "Box11", "Box12", "Box13",
+        "Box14", "Box15", "KPI_Imported", "KPI_Coded", "KPI_Review",
+        "KPI_Uncoded", "KPI_Box15", "KPI_ChecksFailed",
+    }
+    assert required <= names
+
+
+def _named_cell(workbook, name):
+    sheet, cell = workbook.defined_names[name].attr_text.split("!")
+    return workbook[sheet.strip("'")][cell.replace("$", "")]
+
+
+def test_client_and_period_land_in_their_named_cells(workbook):
+    assert _named_cell(workbook, "Cfg_ClientName").value == CLIENT["name"]
+    assert _named_cell(workbook, "Cfg_GSTNumber").value == CLIENT["gst_number"]
+    assert _named_cell(workbook, "Cfg_PeriodStart").value.date().isoformat() == PERIOD[0]
+    assert _named_cell(workbook, "Cfg_PeriodEnd").value.date().isoformat() == PERIOD[1]
+
+
+def test_each_setup_value_sits_beside_its_label(workbook):
+    """A value one row off its label puts the GST number in the client name cell."""
+    setup = workbook[builder.SETUP]
+    labelled = (
+        ("Cfg_ClientName", "Client name"),
+        ("Cfg_GSTNumber", "GST number"),
+        ("Cfg_PeriodStart", "Period start"),
+        ("Cfg_PeriodEnd", "Period end"),
+        ("Cfg_OpeningBalance", "Opening bank balance"),
+        ("Cfg_LLMKey", "API key"),
+    )
+    for name, label in labelled:
+        cell = _named_cell(workbook, name)
+        assert setup.cell(row=cell.row, column=cell.column - 1).value == label, name
+
+
+def test_download_starts_without_an_api_key(workbook):
+    # The key row is named, so find it instead of hard-coding a cell here.
+    key_ref = workbook.defined_names["Cfg_LLMKey"].attr_text
+    assert key_ref.startswith("'Setup'!")
+    assert workbook[builder.SETUP][key_ref.split("!")[1].replace("$", "")].value in (None, "")
+
+
+def test_gst_is_driven_by_the_chart_not_typed(workbook):
+    coding_gst = workbook[builder.CODING]["J5"].value
+    assert "tblCOA" in workbook[builder.CODING]["F5"].value
+    assert "Cfg_GSTRate" in coding_gst
+    assert "Standard 50%" in coding_gst
+
+    # Box formulas reference the tables, never a fixed range.
+    return_sheet = workbook[builder.RETURN]
+
+    def box_formula(name):
+        ref = workbook.defined_names[name].attr_text.split("!")[1].replace("$", "")
+        return return_sheet[ref].value
+
+    assert "tblCoding[Amount]" in box_formula("Box5")
+    assert "tblCoding[GST]" in box_formula("Box8")
+    assert "tblCoding[GST]" in box_formula("Box12")
+    assert box_formula("Box15") == "=Box10-Box14"
+
+
+def test_checks_are_formulas_over_tables(workbook):
+    checks = workbook[builder.CHECKS]
+    for row in range(5, 16):
+        assert str(checks[f"B{row}"].value).startswith("=IF(")
+    assert "tblCoding[Status]" in checks["B5"].value or "tblCoding[Tx" in checks["B5"].value
+
+
+def test_download_is_a_kit_off_windows_and_carries_no_key(tmp_path):
+    result = kit.build_download(client=CLIENT, period=PERIOD, out_dir=tmp_path)
+    try:
+        assert result.path.exists()
+        if result.is_macro_workbook:  # a Windows host compiled the macros
+            assert result.media_type == kit.MEDIA_XLSM
+            return
+
+        assert result.media_type == kit.MEDIA_ZIP
+        with zipfile.ZipFile(result.path) as archive:
+            names = archive.namelist()
+            assert "GST_Workpaper_VBA/README.md" in names
+            assert "GST_Workpaper_VBA/Install-GST-Workpaper.ps1" in names
+            assert "GST_Workpaper_VBA/vba/modGSTW_LLM.bas" in names
+            workbook_name = next(n for n in names if n.endswith(".xlsx"))
+            assert workbook_name.startswith("GST_Workpaper_VBA/")
+
+            archive.extract(workbook_name, tmp_path / "unpacked")
+            shipped = load_workbook(tmp_path / "unpacked" / workbook_name)
+            key_ref = shipped.defined_names["Cfg_LLMKey"].attr_text
+            cell = shipped[builder.SETUP][key_ref.split("!")[1].replace("$", "")]
+            assert cell.value in (None, "")
+    finally:
+        kit.clean(result)
+
+
+def test_vba_sources_declare_their_contract():
+    files = sorted(kit.VBA_DIR.glob("*.bas"))
+    assert len(files) >= 8
+
+    table_source = (kit.VBA_DIR / "modGSTW_Table.bas").read_text(encoding="utf-8")
+    sheet_consts = dict(
+        re.findall(r'Public Const (SHEET_\w+) As String = "([^"]+)"', table_source)
+    )
+    assert set(sheet_consts.values()) <= set(builder.SHEETS)
+
+    all_source = ""
+    for path in files + [kit.VBA_DIR / "ThisWorkbook.cls"]:
+        text = path.read_text(encoding="utf-8")
+        all_source += text
+        assert "Option Explicit" in text, f"{path.name} is missing Option Explicit"
+        # The broken V12 workbook looked sheets up by names it did not have.
+        assert 'Sheets("Autofill")' not in text
+        assert 'Sheets("GST")' not in text
+
+    for token in set(re.findall(r"RequireSheet\((\w+)\)", all_source)):
+        assert token in sheet_consts, f"RequireSheet({token}) has no sheet constant"
+        assert sheet_consts[token] in builder.SHEETS
+
+    # Every table the macros name must be one the builder creates.
+    defined_tables = set(re.findall(r'Public Const T_\w+ As String = "([^"]+)"', table_source))
+    assert {"tblCOA", "tblTx", "tblCoding", "tblChecks", "tblLLMLog", "tblAudit"} <= defined_tables
+
+
+def _column_letters(table):
+    from openpyxl.utils import get_column_letter
+    match = re.match(r"([A-Z]+)(\d+):([A-Z]+)(\d+)", table.ref)
+    start = column_index_from_string(match.group(1))
+    end = column_index_from_string(match.group(3))
+    return [get_column_letter(i) for i in range(start, end + 1)]
+
+
+# --- Hardening: failures that only surface inside Excel ----------------------
+
+def test_table_columns_match_their_header_cells(workbook):
+    """A mismatch between a table's column list and the sheet header makes Excel
+    offer to repair the file on open."""
+    from openpyxl.utils import column_index_from_string
+
+    checked = 0
+    for ws in workbook.worksheets:
+        for table in ws.tables.values():
+            match = re.match(r"([A-Z]+)(\d+):([A-Z]+)(\d+)", table.ref)
+            assert match, table.ref
+            header_row = int(match.group(2))
+            first = column_index_from_string(match.group(1))
+            last = column_index_from_string(match.group(3))
+            headers = [ws.cell(row=header_row, column=c).value for c in range(first, last + 1)]
+            assert [c.name for c in table.tableColumns] == headers, table.name
+            checked += 1
+    assert checked >= 6
+
+
+def test_chart_codes_are_unique_and_treatments_are_known(workbook):
+    """GST treatment is a VLOOKUP into the chart: a typo silently drops GST."""
+    from openpyxl.utils import column_index_from_string
+
+    ws = workbook[builder.COA]
+    table = ws.tables["tblCOA"]
+    match = re.match(r"[A-Z]+(\d+):[A-Z]+(\d+)", table.ref)
+    first, last = int(match.group(1)) + 1, int(match.group(2))
+    header_row = int(match.group(1))
+    headers = {}
+    for col_letter, column in zip(_column_letters(table), table.tableColumns):
+        headers[column.name] = column_index_from_string(col_letter)
+
+    codes, treatments, kinds = [], [], []
+    for r in range(first, last + 1):
+        code = ws.cell(row=r, column=headers["Code"]).value
+        if code in (None, ""):
+            continue
+        codes.append(str(code))
+        treatments.append(ws.cell(row=r, column=headers["GST Treatment"]).value)
+        kinds.append(ws.cell(row=r, column=headers["Type"]).value)
+
+    assert codes, "the chart is empty"
+    assert len(codes) == len(set(codes)), "duplicate codes break VLOOKUP"
+    allowed = {"Standard", "Standard 50%", "Zero", "Exempt", "None"}
+    assert set(treatments) <= allowed, set(treatments) - allowed
+    assert set(kinds) <= set(builder.ACCOUNT_TYPES), set(kinds) - set(builder.ACCOUNT_TYPES)
+
+
+def test_every_column_the_macros_name_exists_in_a_table(workbook):
+    """The macros address columns by header text; a renamed header fails at runtime."""
+    columns = {c.name for ws in workbook.worksheets for t in ws.tables.values()
+               for c in t.tableColumns}
+
+    source = "\n".join(p.read_text(encoding="utf-8") for p in kit.VBA_DIR.glob("*.bas"))
+    named = set(re.findall(r'(?:CellText|CellNum|SetCell)\(\s*\w+\s*,\s*[^,]+,\s*"([^"]+)"', source))
+    named |= set(re.findall(r'(?:RequireCol|ColIdx)\(\s*\w+\s*,\s*"([^"]+)"', source))
+    assert named, "no column names found in the macros"
+    assert named <= columns, named - columns
+
+    settings = set(re.findall(r'Cfg(?:Text|Num|Date|Get|Set)\(\s*"([^"]+)"', source))
+    assert settings, "no settings found in the macros"
+    assert settings <= set(workbook.defined_names.keys()), settings - set(workbook.defined_names)
+
+
+def test_defined_names_resolve_to_real_cells(workbook):
+    for name, entry in workbook.defined_names.items():
+        assert "!" in entry.attr_text, name
+        sheet, cell = entry.attr_text.split("!")
+        assert sheet.strip("'") in workbook.sheetnames, name
+        workbook[sheet.strip("'")][cell.replace("$", "")]  # raises if out of range
+
+
+def test_coding_template_row_has_live_formulas(workbook):
+    """Every row the importer appends inherits these; blank cells mean no GST."""
+    row = 5
+    for column in "FGHIJK":
+        value = workbook[builder.CODING][f"{column}{row}"].value
+        assert isinstance(value, str) and value.startswith("="), column
+    assert "VLOOKUP" in workbook[builder.CODING]["F5"].value
+    assert "Cfg_GSTRate" in workbook[builder.CODING]["J5"].value
+
+
+def test_bank_movement_reconciles_to_the_printed_closing_balance(workbook):
+    """Opening + every imported amount must equal the last balance the bank printed."""
+    checks = workbook[builder.CHECKS]
+    rows = {checks[f"A{r}"].value: checks[f"B{r}"].value for r in range(5, 16)}
+    formula = next(v for k, v in rows.items() if k and "reconcile" in k.lower())
+    assert "Cfg_OpeningBalance" in formula
+    assert "SUM(tblTx[Amount])" in formula
+    assert "tblTx[Balance]" in formula
+
+    # The identity the formula encodes, over the same kind of fixture the
+    # importer writes: 1000.00 opening, three movements, closing 1805.00.
+    opening = 1000.00
+    movements = [1150.00, -115.00, -230.00]
+    balances = [round(opening + sum(movements[: i + 1]), 2) for i in range(len(movements))]
+    assert balances[-1] == 1805.00
+    assert round(opening + sum(movements), 2) == balances[-1]
+
+
+def test_client_text_is_stored_as_text_never_as_a_formula(tmp_path):
+    """A client name starting with "=" must not become a formula in the workbook."""
+    path = builder.build_workbook(
+        tmp_path / "inject.xlsx",
+        client={"name": '=HYPERLINK("http://example.com","x")', "gst_number": "=1+1"},
+        period=PERIOD,
+    )
+    wb = load_workbook(path)
+    for name in ("Cfg_ClientName", "Cfg_GSTNumber"):
+        cell = _named_cell(wb, name)
+        assert cell.data_type == "s", f"{name} was written as {cell.data_type}"
+        assert cell.value.startswith("=")
+
+    path = builder.build_workbook(
+        tmp_path / "control.xlsx",
+        client={"name": "Acme\x00 Ltd", "gst_number": ""},
+        period=PERIOD,
+    )
+    assert _named_cell(load_workbook(path), "Cfg_ClientName").value == "Acme Ltd"
+
+
+def test_replacing_a_long_chart_clears_every_old_row(tmp_path):
+    """A shrink from 300 accounts to 1 must not leave stale rows inside tblCOA."""
+    chart = [(str(1000 + i), f"Account {i}", "Expense", "Standard", "keyword") for i in range(300)]
+    wb = load_workbook(builder.build_workbook(
+        tmp_path / "long.xlsx", client=CLIENT, period=PERIOD, coa=chart))
+
+    builder._apply_setup_values(
+        wb, client=None, period=None,
+        coa=[("100", "Sales", "Income", "Standard", "sale")])
+
+    ws = wb[builder.COA]
+    assert ws.tables["tblCOA"].ref.endswith(":G4")
+    assert ws["A4"].value == "100"
+    assert all(ws.cell(row=r, column=1).value is None for r in range(5, 304))
+
+
+def test_kit_refuses_to_ship_without_vba_sources(tmp_path, monkeypatch):
+    monkeypatch.setattr(kit, "VBA_DIR", tmp_path)  # empty: no .bas, no .cls
+    with pytest.raises(RuntimeError, match="No VBA modules"):
+        kit.build_download(client=CLIENT, period=PERIOD, out_dir=tmp_path / "out")

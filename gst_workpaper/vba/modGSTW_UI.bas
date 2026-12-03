@@ -1,0 +1,115 @@
+Attribute VB_Name = "modGSTW_UI"
+Option Explicit
+
+' The workbook ships without buttons because the template is generated outside
+' Excel. On first open this module draws them, so the file stays generated and
+' the UI stays one click away.
+
+Private Const SHAPE_PREFIX As String = "btnGSTW_"
+Private Const SHAPE_ROUNDED As Long = 5       ' msoShapeRoundedRectangle
+Private Const SHAPE_NO_FILL_LINE As Long = 0  ' msoFalse
+
+Public Sub EnsureButtons()
+    Dim ws As Worksheet
+    Dim i As Long
+    Dim spec As Variant
+    Dim shp As Object
+    Dim topCell As Range
+    Dim buttonWidth As Double
+    Dim buttonHeight As Double
+    Dim rowsWithButtons As Variant
+
+    Set ws = RequireSheet(SHEET_HOME)
+
+    ' Remove only our own shapes; never touch anything the user drew.
+    For i = ws.Shapes.Count To 1 Step -1
+        If Left$(ws.Shapes(i).Name, Len(SHAPE_PREFIX)) = SHAPE_PREFIX Then
+            ws.Shapes(i).Delete
+        End If
+    Next i
+
+    rowsWithButtons = Array(12, 14, 16, 18, 20, 22, 24, 26)
+    For i = LBound(rowsWithButtons) To UBound(rowsWithButtons)
+        ws.Rows(rowsWithButtons(i)).RowHeight = 24
+        If rowsWithButtons(i) < 26 Then ws.Rows(rowsWithButtons(i) + 1).RowHeight = 8
+    Next i
+
+    spec = Actions()
+    For i = LBound(spec) To UBound(spec)
+        Set topCell = ws.Range("B" & CStr(rowsWithButtons(i)))
+        buttonWidth = ws.Range("B" & CStr(rowsWithButtons(i)) & ":E" & CStr(rowsWithButtons(i))).Width - 6
+        buttonHeight = 26
+
+        Set shp = ws.Shapes.AddShape(SHAPE_ROUNDED, topCell.Left, topCell.Top - 1, buttonWidth, buttonHeight)
+        shp.Name = SHAPE_PREFIX & Format$(i + 1, "00")
+        shp.Fill.ForeColor.RGB = RGB(15, 118, 110)
+        If i >= 4 Then shp.Fill.ForeColor.RGB = RGB(71, 85, 105)
+        shp.Line.Visible = SHAPE_NO_FILL_LINE
+        shp.Shadow.Visible = SHAPE_NO_FILL_LINE
+        shp.OnAction = CStr(spec(i)(1))
+
+        With shp.TextFrame2
+            .VerticalAnchor = 3 ' msoAnchorMiddle
+            .MarginLeft = 8
+            .MarginRight = 8
+            With .TextRange
+                .Text = CStr(spec(i)(0))
+                .Font.Size = 11
+                .Font.Bold = -1  ' msoTrue
+                .Font.Fill.ForeColor.RGB = RGB(255, 255, 255)
+                .ParagraphFormat.Alignment = 2 ' msoAlignCenter
+            End With
+        End With
+    Next i
+End Sub
+
+' Rows of (caption, macro) kept in one place so the buttons and the Guide
+' cannot drift apart.
+Private Function Actions() As Variant
+    Actions = Array( _
+        Array("1   Import bank file", "GSTW_ImportBankFile"), _
+        Array("2   Auto-code with rules", "GSTW_AutoCode"), _
+        Array("3   Code the rest with the LLM", "GSTW_LLMCode"), _
+        Array("4   Build workpaper and checks", "GSTW_BuildWorkpaper"), _
+        Array("Run steps 2-4", "GSTW_RunAll"), _
+        Array("Mark selected rows as reviewed", "GSTW_MarkReviewed"), _
+        Array("Clear the API key from this workbook", "GSTW_ClearKey"), _
+        Array("Recalculate", "GSTW_Recalc"))
+End Function
+
+Public Sub RefreshStatus()
+    Dim ws As Worksheet
+    Dim uncoded As String
+    Dim review As String
+    Dim box15 As String
+
+    On Error Resume Next
+    Set ws = Sh(SHEET_HOME)
+    If ws Is Nothing Then Exit Sub
+
+    uncoded = CStr(ws.Range("KPI_Uncoded").Value)
+    review = CStr(ws.Range("KPI_Review").Value)
+    box15 = Format$(ws.Range("KPI_Box15").Value, "#,##0.00")
+
+    Application.StatusBar = "GST workpaper ready  |  uncoded " & uncoded & _
+                            "  |  review " & review & "  |  Box 15 " & box15
+    On Error GoTo 0
+End Sub
+
+Public Sub ReportError(ByVal step As String, ByVal message As String)
+    SayDone
+    AuditLog "ERROR " & step, message
+    MsgBox "The workbook stopped at: " & step & vbCrLf & vbCrLf & _
+           message & vbCrLf & vbCrLf & _
+           "Nothing was posted and the bank data is unchanged. Fix the message, then run the step again.", _
+           vbExclamation, "GST workpaper"
+End Sub
+
+Public Function Confirm(ByVal message As String, Optional ByVal title As String = "GST workpaper") As Boolean
+    Confirm = (MsgBox(message, vbQuestion + vbYesNo, title) = vbYes)
+End Function
+
+Public Sub ShowSummary(ByVal title As String, ByVal message As String)
+    SayDone
+    MsgBox message, vbInformation, title
+End Sub

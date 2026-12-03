@@ -2,87 +2,154 @@
 
 Excel can handle your bank statement to GST workpaper.
 
-EXCEL4GST takes a New Zealand bank statement (CSV) and turns it into a GST
-workpaper inside Excel — rows coded, GST split out, and a summary that ties
-back to the bank. It is built for NZ accountants and small businesses who do
-GST by hand in Excel.
+EXCEL4GST takes a New Zealand bank statement (CSV) and turns it into a GST workpaper inside
+Excel — rows coded, GST split out, and a summary that ties back to the bank. It is built for
+NZ accountants and small businesses who do GST by hand in Excel.
 
-**Kiroween 2026 entry — category: Resurrection.** The GST workpaper is dead
-technology: a macro-driven Excel workbook whose VBA barely runs. We bring it
-back to life with today's AI — an agent reads the statement, codes each row,
-and writes the workpaper, while Excel stays the surface the accountant
-already trusts.
+**Kiroween 2026 entry — category: Resurrection.** The GST workpaper is dead technology: a
+macro-driven Excel workbook whose VBA barely runs. We bring it back to life with today's AI —
+an agent reads the statement, codes each row, and writes the workpaper, while Excel stays the
+surface the accountant already trusts.
 
 ## The problem
 
-A month of bank rows is about 20 minutes for a skilled hand. The real pain
-is the few rows that need judgement, the receipts that never arrive — and a
-macro that breaks the moment a sheet name is wrong. The workbook analysed
-on 2026-11-28 had exactly that: Module7/Module9 referenced sheets
-("GST", "Autofill") that do not exist (Run-time error 9 on first run),
-Module4 and Module6 were verbatim duplicates, a bank CSV `SUMIF` used the
-wrong syntax with a range ending at row 1895 while the data ran to row 2178,
-and summary ranges were hard-coded to 3968 / 1968 / 2148.
+A month of bank rows is about 20 minutes for a skilled hand. The real pain is the few rows
+that need judgement, the receipts that never arrive — and a macro that breaks the moment a
+sheet name is wrong. The workbook analysed on 2026-11-28 had exactly that: Module7/Module9
+referenced sheets ("GST", "Autofill") that do not exist (Run-time error 9 on first run),
+Module4 and Module6 were verbatim duplicates, a bank CSV `SUMIF` used the wrong syntax with a
+range ending at row 1895 while the data ran to row 2178, and summary ranges were hard-coded
+to 3968 / 1968 / 2148.
 
 ## What this repo contains
 
-- `/.kiro/` — Kiro agent config: steering docs, the spec for the repair,
-  and guardrail hooks. Required by Kiroween; never git-ignored.
-- `README.md` — this file.
-- `LICENSE` — open-source license.
-- `.gitignore` — keeps secrets, credentials, and local artefacts out.
+- `gst_workpaper/` — the software: a Python generator for the workbook shell, the VBA
+  modules, a one-click PowerShell installer, and the user guide.
+- `tests/` — contract tests that pin what the macros rely on.
+- `docs/WINDOWS_RUN_SHEET.md` — the Excel acceptance test.
+- `/.kiro/` — steering and specs. Kiroween requires it; it is never git-ignored.
+- `LICENSE` — open source.
 
-The original workbook (`GST_WORK_SHEET_20240331_MACRO_V12.xlsm`, 6 MB) is
-**not** committed here. It is attached to the tracking issue
-(Sigebolo/SmartAbacus-AI-Accounting#1119) and is never modified. A repaired
-copy will ship as a GitHub Release asset.
+The original workbook (`GST_WORK_SHEET_20240331_MACRO_V12.xlsm`, 6 MB) is **not** committed
+here. It is attached to the tracking issue (Sigebolo/SmartAbacus-AI-Accounting#1119) and is
+never modified. The rebuild replaces it rather than patching it in place: the old modules
+referenced sheets that no longer exist, so a repair would preserve the same fragility.
 
 ## How it works
 
-1. Export a bank statement as CSV (BNZ / ANZ / ASB).
-2. Open the repaired workbook and run the macro.
-3. Each row is coded to its account and GST treatment; the summary ties
-   back to the bank.
-4. The repair order (see `.kiro/specs/excel-ai-gst-workpaper/`):
-   fix Module7/Module9 sheet names → delete duplicated Module6 → fix the
-   bank CSV `SUMIF` → dynamic summary ranges → `Option Explicit` + error
-   handling → recording helper disk check + interrupt alarm.
+```
+bank CSV ──► Import ──► Coding ──► Workpaper ──► GST101 ──► Checks
+                        ▲
+             Rules (payee memory, keywords) then LLM (uncoded only)
+```
+
+1. Export the statement as CSV (BNZ / ANZ / ASB) and open the generated workbook.
+2. **Import** normalises dates and amounts, refuses duplicate lines by fingerprint, then runs
+   the rules and rebuilds the workpaper in the same click.
+3. **Rules** code what they can prove: payee memory, whole-word chart keywords, a
+   debit/credit guard. Low confidence becomes **Review**, never Coded.
+4. **LLM** codes only the leftovers, in batches, with the top candidate accounts attached. A
+   code that is not in the chart is discarded; the model never decides GST treatment.
+5. **GST101** boxes are formulas over the coding table, and eleven checks must pass before
+   filing — including opening balance plus movement equals the printed closing balance.
+
+## Quick start
+
+Requires Windows with Excel for the macros to run; the generator runs anywhere.
+
+```powershell
+git clone https://github.com/Sigebolo/EXCEL4GST.git
+cd EXCEL4GST
+python -m pip install -r requirements.txt
+python -m gst_workpaper.kit --out dist --client "Acme Ltd" --start 2025-04-01 --end 2025-06-30
+```
+
+Unzip the kit and install the macros:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\Install-GST-Workpaper.ps1 -EnableTrustAccess
+```
+
+Open the `.xlsm`, **Enable Content**, fill **Setup** (client, GST number, period, opening
+balance, API key), then on **Home**: `1 Import bank file` → `3 LLM code` (asks before
+spending) → `4 Build workpaper`. Read **Checks**.
+
+The full user guide is [`gst_workpaper/README.md`](gst_workpaper/README.md).
 
 ## How Kiro was used
 
-This project was developed with **Kiro** using spec-driven development:
+This project is developed with **Kiro** using spec-driven development:
 
-- **Specs first** — requirements, design, and tasks were written in
-  `.kiro/specs/excel-ai-gst-workpaper/` before any code was touched. The
-  spec is the contract: fix order, acceptance criteria, and the
-  pre-existing-code disclosure.
-- **Steering docs** — `.kiro/steering/` holds the product, tech, and
-  structure rules the agent works inside: public repo, Excel-only, no
-  secrets, no Abacus code, original file untouched.
-- **Hooks** — `.kiro/hooks/guardrails.json` blocks commits containing
-  secrets/credentials or Abacus code, and blocks any commit that would
-  remove or ignore `/.kiro`.
-- **Kiro IDE** — the agent reads the workbook analysis, writes the spec,
-  and implements the repair step by step against the acceptance criteria.
+- **Specs** — `.kiro/specs/excel-ai-gst-workpaper/` holds the repair requirements;
+  `.kiro/specs/gst-workpaper-vba/` holds the rebuild's requirements, design and tasks.
+- **Steering** — `.kiro/steering/` carries the product, tech and structure rules: public
+  repo, Excel-only, no secrets, no Abacus code, original file untouched, plus the GST/box
+  contracts the agent must not break.
+- **Hooks** — a guardrail hook is not committed yet; when it lands it goes in `.kiro/hooks/`.
+
+## Repository layout
+
+```
+gst_workpaper/
+  builder.py              workbook shell: sheets, tables, named cells, formulas
+  kit.py                  packaging; compiles a real .xlsm when Excel is present
+  vba/                    macros as reviewable text, one module per responsibility
+  Install-GST-Workpaper.ps1
+  README.md               user + developer guide
+tests/test_contract.py    pins the contract the VBA depends on
+docs/WINDOWS_RUN_SHEET.md end-to-end acceptance on Excel
+.kiro/                    steering and specs for the build
+```
+
+## Design rules
+
+- The VBA never hard-codes a sheet index, sheet name string, sum range or last row. It
+  resolves tables (`tblTx`, `tblCoding`, `tblCOA`, …) and config cells (`Cfg_*`) by name.
+  Those were the failure modes of the old file, and they are what the tests guard.
+- The chart of accounts decides GST treatment; the model only proposes a code.
+- The API key lives in `Setup` only, is sent over HTTPS only, and **Clear API key** removes
+  it before the file leaves the machine. Downloads contain no key.
 
 ## Pre-existing code disclosure
 
-The original workbook (`GST_WORK_SHEET_20240331_MACRO_V12.xlsm`, March
-2024) is pre-existing work by the owner. It is the input to this project,
-not code written during the Kiroween submission period. The work done
-during the submission period is the analysis (2026-11-28) and this repair,
-developed with Kiro. The original file is never modified.
+The original workbook (`GST_WORK_SHEET_20240331_MACRO_V12.xlsm`, March 2024) is pre-existing
+work by the owner. It is the input to this project, not code written during the Kiroween
+submission period, and it is never modified. No code from it was copied: its failure list was
+used as the specification, which is why the tests check for those exact failure modes. Nothing
+from the commercial accounting platform is included.
 
 ## Rules for this repo (standing, from the owner)
 
 - Public repo. Only Excel workpaper-related development goes here.
 - Never upload a password or any credential.
 - Never upload Abacus product code.
-- The original workbook is never modified in place; fixes ship as a
-  separate repaired copy.
+- The original workbook is never modified in place.
 
-## Status
+## Tests
 
-Spec written; implementation tracked in
-Sigebolo/SmartAbacus-AI-Accounting#1119. Repair starts when the owner
-approves. Demo video (under 3 minutes, public on YouTube) to follow.
+```bash
+python -m pytest -q
+```
+
+The VBA cannot run on Linux (the VBA project is a binary OLE part), so the tests pin the
+workbook contract the macros rely on: sheets, tables, defined names, table-driven box
+formulas, an empty key, the kit contents, `Option Explicit`, text stored as text (no formula
+injection), and every column and `Cfg_*` name the macros address by header text.
+
+## Acceptance on Windows
+
+[`docs/WINDOWS_RUN_SHEET.md`](docs/WINDOWS_RUN_SHEET.md) is the end-to-end test: real CSV,
+expected counts, LLM positive and negative paths, box hand-checks, the eleven checks,
+reopen-without-repair, and a 10k-row volume run. Demo video (under 3 minutes, public on
+YouTube) to follow.
+
+## Limitations
+
+- Macro execution needs Windows + Excel. On other systems the download is a kit, not a
+  compiled `.xlsm`.
+- Bank import is CSV/TSV; export `.xlsx` statements to CSV first.
+- One bank account per workbook.
+
+## License
+
+Apache License 2.0 — see [LICENSE](LICENSE).
