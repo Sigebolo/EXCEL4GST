@@ -947,7 +947,7 @@ def test_macro_written_codes_are_stored_as_text():
 
     assert "Public Sub SetCodeText(" in table
     assert "SetCodeText coding, i, suggestion" in rules
-    assert "SetCodeText coding, rowIndex, codes(a)" in llm
+    assert "SetCodeText coding, CLng(member), codes(a)" in llm  # every row of the payee group
 
 
 def test_memory_and_history_code_writes_go_through_setcodetext():
