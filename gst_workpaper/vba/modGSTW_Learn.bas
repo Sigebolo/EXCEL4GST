@@ -908,7 +908,7 @@ End Function
 
 ' UTF-8 through ADODB when it is available (NZ memos carry macrons), with a
 ' plain ANSI file fallback so the feature still works on an odd install.
-Private Function ReadAllText(ByVal path As String) As String
+Public Function ReadAllText(ByVal path As String) As String
     Dim stream As Object
     Dim fnum As Integer
     Dim line As String
