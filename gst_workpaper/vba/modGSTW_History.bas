@@ -1479,7 +1479,7 @@ Private Sub ActivateHistory()
     Set ws = Sh(SHEET_HISTORY)
     If ws Is Nothing Then Exit Sub
     ws.Activate
-    EnsureButtons
+    EnsureButtons SHEET_HISTORY
     On Error GoTo 0
 End Sub
 

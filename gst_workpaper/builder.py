@@ -356,7 +356,7 @@ def _home_sheet(wb: Workbook) -> None:
     ws["B10"] = "Run"
     ws["B10"].font = Font(name="Calibri", size=11, bold=True, color=ACCENT)
     ws["B11"] = ("Buttons are added by the workbook macros the first time the file opens. "
-                 "Each button is one step; Run all does 1-4 in order.")
+                 "Each button is one step; Run steps 2-4 does steps 2 to 4 in order.")
     ws["B11"].font = NOTE_FONT
     ws.merge_cells("B11:H11")
 
