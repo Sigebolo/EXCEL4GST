@@ -58,6 +58,81 @@ Unblock before extracting if the macros are disabled with no prompt.
 | Bank | Header row only (one blank body row is normal before the first import) |
 | Memory | Header row and one blank row; Setup shows **Memory file** and **Learn automatically = Y** |
 
+## 3b. Eat old workpapers — synthetic demo
+
+This is the "Eat old workpapers" acceptance on generated demo data (no client data), and it
+also checks V1, V2 and V3. Run it before step 4 so the import below shows `Method = Learned`.
+
+Acceptance table (from `.kiro/specs/historical-workpaper-import/requirements.md`):
+
+| Payee in the old workpaper | Learned as |
+| --- | --- |
+| Body Corp Admin | Bodycorp |
+| cancer society / blind foundation / fred hollows | Donation |
+| ANZ CASHBACK VISA / CHEQUE WITHDRAWAL | Drawing |
+| FONG MEI CAFE / STAR VIETNAM FOOD / WYNN RESTAURANT | Entertainment |
+| S.M. CHAN & partners | Accounting fee |
+| TRANSACTION FEE | Bank Fees |
+
+Generate the files:
+
+```powershell
+python scripts/make_demo_data.py
+```
+
+Expected: `dist\demo\old-workpapers\GST_FY2024_horizontal.xlsx`,
+`dist\demo\old-workpapers\GST_FY2023_vertical.xlsx` and
+`dist\demo\sample-bank-2025q2.csv`. On **Setup** set client `Demo Client Ltd`, period
+`2025-04-01` to `2025-06-30` and **Opening bank balance 8450.00** (the CSV closes at
+12687.30). Start from a fresh workbook with an empty memory file.
+
+1. Home > **0. Eat old workpapers** and pick the folder `dist\demo\old-workpapers`.
+2. **History**: two files are listed; the FY2024 sheet is **Horizontal** and the FY2023
+   sheet is **Vertical**. If a layout is wrong, change the dropdown and press **Scan again**.
+3. Mapping list: choose **NEW - Add as new account** for **Bodycorp** and **Donation**
+   (leave New Type `Expense`, New GST `Standard`). Choose **310 Accounting fees** for
+   **Accounting fee** and **480 Shareholder drawings** for **Drawing**. `Bank Fees`,
+   `Entertainment` and `Insurance` map to the chart by themselves. The vertical file's `999`
+   (`MYSTERY TRADER`) is not a chart code: choose **IGNORE** so Finish can run.
+4. Press **Finish**. Expected summary: `Read 2 file(s), 2 sheet(s) (1 vertical, 1 horizontal)`,
+   `Learned 19 rule(s), 2 already known, from 21 coded row(s)`, `Conflicts: 1 payee(s)`
+   (WYNN RESTAURANT is coded both Entertainment and Drawing), `Headings answered on the
+   mapping list: 5`, then the header map and memory paths. Memory now holds those rows with
+   `Source = History`.
+
+Then import the statement:
+
+1. Home > **1. Import bank file** and pick `dist\demo\sample-bank-2025q2.csv`. Expected:
+   `Imported 24 transactions ... 0 duplicates`.
+2. On **Coding**, check `Method = Learned` for `BODY CORP ADMIN` (Bodycorp), `CANCER SOCIETY
+   OF NZ` (Donation), `SMITH & PARTNERS` (310 Accounting fees), `AIA LIFE` (**Drawing**, not
+   Life insurance), `AMI INSURANCE` (**Insurance**) and the other history payees.
+3. `WYNN RESTAURANT` is **Review**; the Reason starts `Choose: ...` and names both codes with
+   use counts: `Choose: 360 Entertainment (2×) or 480 Shareholder drawings (1×)`. Pick one
+   from the Code dropdown; it becomes Manual/Coded.
+4. The two `COFFEE CULTURE PONSONBY` lines on 08/04 (both -4.50) are **both** on Bank and
+   Coding. Re-import the same CSV: duplicates = 24, rows added = 0.
+5. Source files unchanged: before the run record `Get-FileHash` and `LastWriteTime` of the
+   two `.xlsx` files; after Finish they must be identical (opened read-only, never saved).
+
+### V1/V2/V3 checks
+
+- **V1 typed code survives Auto-code.** On Coding, type a chart code (for example `490`) into
+  an uncoded row's **Code** cell. The row becomes `Method = Manual`, `Status = Coded` and your
+  name in **Reviewed By**. Press **2. Auto-code**: the code, Method and reviewer must not
+  change. Type `0123` as well: it stays `0123` (leading zero kept).
+- **V1 codes are stored as text.** Select a Code cell written by the macros (Auto-code or
+  Learned). The formula bar shows text and **Home > Number Format** is **Text** (`@`), not a
+  number; a code such as `400` does not become `400.00` or a date.
+- **V2 identical lines both import.** The two `COFFEE CULTURE PONSONBY` rows above are the
+  check; both must be present after one import, and the second import must add none.
+- **V3 Chinese payee is learnable.** Make a one-row synthetic CSV (no client data), e.g.
+  `Date,Description,Amount,Balance` / `01/07/2025,小笼包餐厅,-25.00,12662.30`. Import it,
+  code the row by hand (say `360`), press **Mark selected rows as reviewed**, then **4. Build
+  workpaper**. On a new copy of the workbook with `GST_Memory.csv` beside it, import the same
+  CSV again: the row must be `Method = Learned` (not blank, no LLM call) because the Chinese
+  payee survived `NormaliseMemo`.
+
 ## 4. Import the statement
 
 Set **Setup > Opening bank balance** to the balance printed on the day before the first

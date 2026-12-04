@@ -139,6 +139,7 @@ gst_workpaper/
   vba/modGSTW_Rules.bas      payee memory, learned codes, keyword coding
   vba/modGSTW_LLM.bas        batching, HTTP, validation, logging
   vba/modGSTW_Learn.bas      cross-workpaper memory: load, match, learn, save
+  vba/modGSTW_History.bas    old workpapers: scan, layouts, mapping, Finish
   vba/modGSTW_Return.bas     workpaper summary
   vba/modGSTW_Checks.bas     checks summary
   vba/modGSTW_Audit.bas      audit trail and hashing

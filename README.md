@@ -77,13 +77,20 @@ Open the `.xlsm`, **Enable Content**, fill **Setup** (client, GST number, period
 balance, API key), then on **Home**: `1 Import bank file` → `3 LLM code` (asks before
 spending) → `4 Build workpaper`. Read **Checks**.
 
+### Start with your old workpapers
+
+If the client has older GST workpapers, put them in one folder and, after filling **Setup**,
+run **Home > 0. Eat old workpapers** before the first import. It finds horizontal or vertical
+layouts, asks once for any heading the chart does not know, and saves the learned payees to
+the memory file — so the new statement codes them with `Method = Learned`, no model call.
+
 The full user guide is [`gst_workpaper/README.md`](gst_workpaper/README.md).
 
 ## How Kiro was used
 
-Built with **Kiro and other agents**. Kiro (Kiro CLI) owns the specs, steering, hooks, the repo
-guard, design review and the real-Excel end-to-end verification; the same `.kiro/` files load
-in the Kiro IDE. Everything below is in `/.kiro`, which is never git-ignored.
+Kiro (Kiro CLI) was used for the specs, steering and hooks, including the repo guard; the same
+`.kiro/` files load in the Kiro IDE. Everything below is in `/.kiro`, which is never
+git-ignored.
 
 - **Spec-driven development** — each feature has `requirements.md` (EARS statements with IDs)
   → `design.md` (which module, which existing function is reused) → `tasks.md` (each task
