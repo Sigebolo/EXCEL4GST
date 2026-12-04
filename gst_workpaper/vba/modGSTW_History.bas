@@ -962,6 +962,11 @@ Public Function ResolveHeading(ByVal heading As String) As String
 
     If headerMap Is Nothing Then Exit Function
     If Not headerMap.Exists(norm) Then Exit Function
+    ' The header map is shared across a client's jobs. A remembered code this
+    ' chart does not have is asked again instead of being used blind.
+    If CStr(headerMap(norm)) <> CODE_IGNORE Then
+        If Not chartCodes.Exists(CStr(headerMap(norm))) Then Exit Function
+    End If
     ResolveHeading = CStr(headerMap(norm))
 End Function
 
