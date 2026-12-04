@@ -539,12 +539,32 @@ End Function
 ' corrected, 0 = nothing to do.
 Private Function RememberOne(ByVal memo As String, ByVal amount As Double, ByVal code As String, _
                              ByVal trust As Long, ByVal source As String) As Long
+    RememberOne = RememberCore(memo, amount, code, trust, source, JobLabel(), _
+                               True, False, (source = "Reviewed" Or source = "Manual"))
+End Function
+
+' A row read from an old workpaper. Empty amount means payee-level (R5.1), so a
+' blank Amount cell is written, never 0. Two codes for one payee in one old
+' file are a conflict, not a change of mind, so both rows are kept (R5.4).
+Public Function RememberHistory(ByVal payee As String, ByVal code As String, _
+                                ByVal fileLabel As String) As Long
+    RememberHistory = RememberCore(payee, Empty, code, TRUST_REVIEWED, "History", _
+                                   "History: " & fileLabel, False, True, False)
+End Function
+
+' The shared body of RememberOne and RememberHistory. amount is a Variant so a
+' history row can pass Empty and get a blank Amount cell.
+Private Function RememberCore(ByVal memo As String, ByVal amount As Variant, _
+                              ByVal code As String, ByVal trust As Long, _
+                              ByVal source As String, ByVal job As String, _
+                              ByVal sameJobReplaces As Boolean, _
+                              ByVal countEveryHit As Boolean, _
+                              ByVal forgetConflicts As Boolean) As Long
     Dim lo As ListObject
     Dim i As Long
     Dim key As String
     Dim rowAmount As String
     Dim sameAmount As Boolean
-    Dim job As String
     Dim idx As Long
     Dim blankRow As Long
 
@@ -553,11 +573,10 @@ Private Function RememberOne(ByVal memo As String, ByVal amount As Double, ByVal
     If Len(key) = 0 Then Exit Function
     code = Trim$(code)
     If Len(code) = 0 Then Exit Function
-    job = JobLabel()
 
     ' A person has decided. Any earlier answer for the same payee and amount is
     ' superseded, so a conflict cannot survive the review that settles it.
-    If source = "Reviewed" Or source = "Manual" Then ForgetConflicts lo, key, amount, code
+    If forgetConflicts Then ForgetConflicts lo, key, amount, code
 
     If DataRows(lo) = 1 Then
         If Len(CellText(lo, 1, "Key")) = 0 Then blankRow = 1
@@ -566,33 +585,48 @@ Private Function RememberOne(ByVal memo As String, ByVal amount As Double, ByVal
     For i = 1 To DataRows(lo)
         If UCase$(CellText(lo, i, "Key")) = key Then
             rowAmount = CellText(lo, i, "Amount")
-            sameAmount = (Len(rowAmount) = 0)
-            If Not sameAmount Then
-                sameAmount = (Abs(Val(Replace(rowAmount, ",", ".")) - amount) <= AMOUNT_TOLERANCE)
+            If IsEmpty(amount) Then
+                ' A blank Amount is a payee-level rule, so only a blank row matches.
+                sameAmount = (Len(rowAmount) = 0)
+            Else
+                sameAmount = (Len(rowAmount) = 0)
+                If Not sameAmount Then
+                    sameAmount = (Abs(Val(Replace(rowAmount, ",", ".")) - amount) <= AMOUNT_TOLERANCE)
+                End If
             End If
 
             If sameAmount Then
                 If UCase$(CellText(lo, i, "Code")) = UCase$(code) Then
-                    If StrComp(CellText(lo, i, "Workpaper"), job, vbTextCompare) <> 0 Then
+                    If countEveryHit Then
+                        SetCell lo, i, "Uses", CellNum(lo, i, "Uses") + 1
+                    ElseIf StrComp(CellText(lo, i, "Workpaper"), job, vbTextCompare) <> 0 Then
                         SetCell lo, i, "Uses", CellNum(lo, i, "Uses") + 1
                     End If
-                    If trust > CellNum(lo, i, "Trust") Then
-                        SetCell lo, i, "Trust", trust
-                        SetCell lo, i, "Source", source
+                    ' Provenance is never relabelled: a history row keeps its
+                    ' Workpaper and Source, but may still raise Uses and Last Seen.
+                    If UCase$(CellText(lo, i, "Source")) <> "HISTORY" Then
+                        If trust > CellNum(lo, i, "Trust") Then
+                            SetCell lo, i, "Trust", trust
+                            SetCell lo, i, "Source", source
+                        End If
+                        SetCell lo, i, "Workpaper", job
                     End If
                     SetCell lo, i, "Last Seen", Format$(Date, "yyyy-mm-dd")
-                    SetCell lo, i, "Workpaper", job
-                    RememberOne = 2
+                    RememberCore = 2
                     Exit Function
-                ElseIf StrComp(CellText(lo, i, "Workpaper"), job, vbTextCompare) = 0 Then
-                    ' The accountant changed their mind inside the same job: replace it.
-                    SetCell lo, i, "Code", code
-                    SetCell lo, i, "Trust", trust
-                    SetCell lo, i, "Source", source
-                    SetCell lo, i, "Last Seen", Format$(Date, "yyyy-mm-dd")
-                    SetCell lo, i, "Sample", Left$(memo, 80)
-                    RememberOne = 2
-                    Exit Function
+                ElseIf sameJobReplaces Then
+                    If StrComp(CellText(lo, i, "Workpaper"), job, vbTextCompare) = 0 Then
+                        If UCase$(CellText(lo, i, "Source")) <> "HISTORY" Then
+                            ' The accountant changed their mind inside the same job: replace it.
+                            SetCell lo, i, "Code", code
+                            SetCell lo, i, "Trust", trust
+                            SetCell lo, i, "Source", source
+                            SetCell lo, i, "Last Seen", Format$(Date, "yyyy-mm-dd")
+                            SetCell lo, i, "Sample", Left$(memo, 80)
+                            RememberCore = 2
+                            Exit Function
+                        End If
+                    End If
                 End If
                 ' Different jobs disagree: keep both rows, so Lookup can flag it.
             End If
@@ -607,7 +641,11 @@ Private Function RememberOne(ByVal memo As String, ByVal amount As Double, ByVal
     End If
 
     SetCell lo, idx, "Key", key
-    SetCell lo, idx, "Amount", amount
+    If IsEmpty(amount) Then
+        SetCell lo, idx, "Amount", Empty
+    Else
+        SetCell lo, idx, "Amount", amount
+    End If
     SetCell lo, idx, "Code", code
     SetCell lo, idx, "Uses", 1
     SetCell lo, idx, "Trust", trust
@@ -615,7 +653,7 @@ Private Function RememberOne(ByVal memo As String, ByVal amount As Double, ByVal
     SetCell lo, idx, "Last Seen", Format$(Date, "yyyy-mm-dd")
     SetCell lo, idx, "Workpaper", job
     SetCell lo, idx, "Sample", Left$(memo, 80)
-    RememberOne = 1
+    RememberCore = 1
 End Function
 
 ' Delete other codes remembered for the same payee and the same amount. A
@@ -804,7 +842,7 @@ End Function
 
 ' Minimal RFC4180: quoted fields, doubled quotes inside them, commas inside
 ' quotes. Bank memos contain commas, so this cannot be a Split().
-Private Function ParseCsvLine(ByVal line As String) As String()
+Public Function ParseCsvLine(ByVal line As String) As String()
     Dim fields() As String
     Dim field As String
     Dim i As Long
@@ -847,7 +885,7 @@ Private Function ParseCsvLine(ByVal line As String) As String()
     ParseCsvLine = fields
 End Function
 
-Private Function CsvLine(ByVal values As Variant) As String
+Public Function CsvLine(ByVal values As Variant) As String
     Dim i As Long
     Dim out As String
     For i = LBound(values) To UBound(values)
@@ -910,7 +948,7 @@ Failed:
     ReadAllText = ""
 End Function
 
-Private Function WriteAllText(ByVal path As String, ByVal text As String) As Boolean
+Public Function WriteAllText(ByVal path As String, ByVal text As String) As Boolean
     Dim stream As Object
     Dim fnum As Integer
 
