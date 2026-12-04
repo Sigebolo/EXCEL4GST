@@ -42,6 +42,10 @@ Public Function ImportBankFile(ByVal filePath As String) As String
     Dim balances() As Double
     Dim fingerprints() As String
 
+    Dim occurrences As Object
+    Dim base As String
+    Dim occurrence As Long
+
     Dim accepted As Long
     Dim duplicates As Long
     Dim skipped As Long
@@ -113,15 +117,24 @@ Public Function ImportBankFile(ByVal filePath As String) As String
 
     firstDataRow = IIf(hasHeader, headerRow + 1, 1)
 
-    ' Existing fingerprints: an import must never double-count a line.
+    ' Existing fingerprints: an import must never double-count a line. Rows
+    ' written before occurrence numbers existed have no "#n" suffix, so read
+    ' them as occurrence 1.
     Dim seen As Object
     Set seen = CreateObject("Scripting.Dictionary")
     Dim existing As Long
     For existing = 1 To DataRows(bankTbl)
         Dim fp As String
         fp = CellText(bankTbl, existing, "Fingerprint")
-        If Len(fp) > 0 Then seen(fp) = True
+        If Len(fp) > 0 Then
+            If InStr(fp, "#") = 0 Then fp = fp & "#1"
+            seen(fp) = True
+        End If
     Next existing
+
+    ' Identical real lines are told apart by how often the base fingerprint has
+    ' already appeared in this file: the first is "#1", the second "#2", ...
+    Set occurrences = CreateObject("Scripting.Dictionary")
     serial = NextTransactionSerial(bankTbl)
 
     total = UBound(lines) - firstDataRow + 1
@@ -154,7 +167,14 @@ Public Function ImportBankFile(ByVal filePath As String) As String
                     balance = ParseAmount(FieldAt(fields, colBalance))
 
                     Dim fingerprint As String
-                    fingerprint = FingerprintOf(parsedDate, memo, amount, balance)
+                    base = FingerprintOf(parsedDate, memo, amount, balance)
+                    If occurrences.Exists(base) Then
+                        occurrence = occurrences(base) + 1
+                    Else
+                        occurrence = 1
+                    End If
+                    occurrences(base) = occurrence
+                    fingerprint = base & "#" & CStr(occurrence)
 
                     If seen.Exists(fingerprint) Then
                         duplicates = duplicates + 1
@@ -559,14 +579,34 @@ End Function
 Public Function NormaliseMemo(ByVal memo As String) As String
     Dim i As Long
     Dim ch As String
+    Dim code As Long
     Dim out As String
+    Dim folded As String
     Dim lastSpace As Boolean
 
-    memo = UCase$(Trim$(memo))
+    memo = Trim$(memo)
     For i = 1 To Len(memo)
         ch = Mid$(memo, i, 1)
-        If (ch >= "A" And ch <= "Z") Or (ch >= "0" And ch <= "9") Then
-            out = out & ch
+        code = AscW(ch)
+        If code < 0 Then code = code + 65536
+
+        folded = ""
+        Select Case code
+            Case &H100, &H101: folded = "A"
+            Case &H112, &H113: folded = "E"
+            Case &H12A, &H12B: folded = "I"
+            Case &H14C, &H14D: folded = "O"
+            Case &H16A, &H16B: folded = "U"
+        End Select
+
+        If Len(folded) > 0 Then
+            out = out & folded
+            lastSpace = False
+        ElseIf (ch >= "A" And ch <= "Z") Or (ch >= "a" And ch <= "z") Or (ch >= "0" And ch <= "9") Then
+            out = out & UCase$(ch)
+            lastSpace = False
+        ElseIf (AscW(ch) > 127 Or code > 32767) And IsLetterCode(code) Then
+            out = out & UCase$(ch)
             lastSpace = False
         ElseIf Not lastSpace Then
             out = out & " "
@@ -574,6 +614,35 @@ Public Function NormaliseMemo(ByVal memo As String) As String
         End If
     Next i
     NormaliseMemo = Trim$(out)
+End Function
+
+Private Function IsLetterCode(ByVal code As Long) As Boolean
+    Select Case code
+        Case &HC0 To &HD6, &HD8 To &HF6, &HF8 To &H2AF
+            IsLetterCode = True
+        Case &H370 To &H37D, &H37F To &H3FF
+            IsLetterCode = True
+        Case &H400 To &H4FF
+            IsLetterCode = True
+        Case &H531 To &H556, &H561 To &H587
+            IsLetterCode = True
+        Case &H900 To &H97F
+            IsLetterCode = True
+        Case &H1E00 To &H1EFF
+            IsLetterCode = True
+        Case &H3041 To &H3096, &H30A1 To &H30FA, &H30FC To &H30FF
+            IsLetterCode = True
+        Case &H3400 To &H4DBF
+            IsLetterCode = True
+        Case &H4E00 To &H9FFF
+            IsLetterCode = True
+        Case &HAC00 To &HD7AF
+            IsLetterCode = True
+        Case &HF900 To &HFAFF
+            IsLetterCode = True
+        Case &H20000 To &H2FA1F
+            IsLetterCode = True
+    End Select
 End Function
 
 Private Function NextTransactionSerial(ByVal lo As ListObject) As Long

@@ -5,8 +5,11 @@ VBA depends on: sheets, tables, named cells, table-driven formulas, and a kit
 that never ships an API key. Any drift here breaks the macros, not just a test.
 """
 
+import csv
+import importlib.util
 import re
 import zipfile
+from pathlib import Path
 
 import pytest
 from openpyxl import load_workbook
@@ -233,6 +236,71 @@ def test_chart_codes_are_unique_and_treatments_are_known(workbook):
     assert set(kinds) <= set(builder.ACCOUNT_TYPES), set(kinds) - set(builder.ACCOUNT_TYPES)
 
 
+def _chart_rows(workbook):
+    """Map each chart account name to its row values, keyed by header."""
+    from openpyxl.utils import column_index_from_string
+
+    ws = workbook[builder.COA]
+    table = ws.tables["tblCOA"]
+    match = re.match(r"([A-Z]+)(\d+):([A-Z]+)(\d+)", table.ref)
+    header_row = int(match.group(2))
+    first = int(match.group(2)) + 1
+    last = int(match.group(4))
+    headers = {c.name: column_index_from_string(letter)
+               for letter, c in zip(_column_letters(table), table.tableColumns)}
+    rows = {}
+    for r in range(first, last + 1):
+        name = ws.cell(row=r, column=headers["Account"]).value
+        if name:
+            rows[name] = {
+                column: ws.cell(row=r, column=index).value
+                for column, index in headers.items()
+            }
+    return headers, rows
+
+
+def test_coa_judgement_is_the_last_column_with_a_blank_or_y_dropdown(workbook):
+    headers, _ = _chart_rows(workbook)
+    assert tuple(headers) == tuple(builder.COA_COLS)
+    assert builder.COA_COLS[-1] == "Judgement"
+    assert workbook[builder.COA]["H3"].value == "Judgement"
+
+    judgement_dv = [
+        dv for dv in workbook[builder.COA].data_validations.dataValidation
+        if dv.type == "list" and (dv.formula1 or "") == '"Y"'
+    ]
+    assert judgement_dv, "COA has no Y/blank dropdown for Judgement"
+    assert judgement_dv[0].allow_blank is True
+
+
+def test_default_judgement_accounts(workbook):
+    _, rows = _chart_rows(workbook)
+
+    assert rows["Insurance"]["GST Treatment"] == "Standard"
+    assert rows["Insurance"]["Judgement"] == "Y"
+
+    life = rows["Life insurance"]
+    assert life["Code"] == "375"
+    assert life["GST Treatment"] == "Exempt"
+    assert life["Judgement"] == "Y"
+
+    for account in ("Entertainment", "Shareholder drawings", "Motor vehicle"):
+        assert rows[account]["Judgement"] == "Y", account
+
+    assert rows["Bank fees"]["Judgement"] in (None, "")
+    assert rows["Sales"]["Judgement"] in (None, "")
+
+
+def test_autocode_reviews_keyword_hits_on_judgement_accounts_only():
+    source = (kit.VBA_DIR / "modGSTW_Rules.bas").read_text(encoding="utf-8")
+    assert "Accountant decides: " in source
+    assert '(business or private?)' in source
+    assert 'If method = "Rule" Then' in source
+    assert 'judgement.Exists(suggestion)' in source
+    assert 'status = "Review"' in source
+    assert 'CellText(coding, i, "Method")' in source
+
+
 def test_every_column_the_macros_name_exists_in_a_table(workbook):
     """The macros address columns by header text; a renamed header fails at runtime."""
     columns = {c.name for ws in workbook.worksheets for t in ws.tables.values()
@@ -317,7 +385,7 @@ def test_replacing_a_long_chart_clears_every_old_row(tmp_path):
         coa=[("100", "Sales", "Income", "Standard", "sale")])
 
     ws = wb[builder.COA]
-    assert ws.tables["tblCOA"].ref.endswith(":G4")
+    assert ws.tables["tblCOA"].ref.endswith(":H4")
     assert ws["A4"].value == "100"
     assert all(ws.cell(row=r, column=1).value is None for r in range(5, 304))
 
@@ -398,3 +466,157 @@ def test_a_learned_code_is_evidence_not_a_guess():
     # memory hits would just echo the workbook back into the file.
     assert 'UCase$(CellText(coding, i, "Method")) = "MANUAL"' in learn
     assert 'UCase$(CellText(coding, i, "Method")) = "LLM"' in learn
+
+
+# --- V3: Unicode payees and prefix matching ---------------------------------
+
+def test_normalise_memo_keeps_non_ascii_letters_and_folds_macrons():
+    source = (kit.VBA_DIR / "modGSTW_Import.bas").read_text(encoding="utf-8")
+    # Non-ASCII letters survive (CJK included), so a Chinese-only payee has a
+    # non-empty signature; punctuation outside those blocks stays a separator.
+    assert "AscW(ch) > 127" in source
+    assert "IsLetterCode" in source
+    assert "&H4E00 To &H9FFF" in source
+    assert "&HAC00 To &HD7AF" in source
+    # Macrons fold to their base letter, upper and lower case.
+    assert 'Case &H100, &H101: folded = "A"' in source
+    assert 'Case &H112, &H113: folded = "E"' in source
+    assert 'Case &H12A, &H12B: folded = "I"' in source
+    assert 'Case &H14C, &H14D: folded = "O"' in source
+    assert 'Case &H16A, &H16B: folded = "U"' in source
+
+
+def test_learned_code_has_word_and_compact_prefix_passes():
+    learn = (kit.VBA_DIR / "modGSTW_Learn.bas").read_text(encoding="utf-8")
+    # Exact keys win; otherwise a whole-word prefix (>= 2 words) or a compact
+    # prefix (>= 6 letters/digits, spaces removed) is tried.
+    assert "matches(i) = matchType" in learn
+    assert 'Left$(key, Len(rowKey) + 1) = rowKey & " "' in learn
+    assert "WordCount(rowKey) >= 2" in learn
+    assert 'Replace(rowKey, " ", "")' in learn
+    assert "Len(compactKey) >= 6" in learn
+    assert "Left$(compactSig, Len(compactKey)) = compactKey" in learn
+    # Only the longest prefix's rows are kept, and the reason names the key.
+    assert "Len(compactKey) > bestLen" in learn
+    assert "\" (matched '\" & bestKey & \"')\"" in learn
+
+
+def test_conflict_reason_names_both_codes_with_use_counts():
+    learn = (kit.VBA_DIR / "modGSTW_Learn.bas").read_text(encoding="utf-8")
+    # R5.4: prefilled is the code used more often, and both codes are named.
+    assert "For Each entry In usesTotal.Keys" in learn
+    assert 'reason = "Choose: "' in learn
+    assert 'ChrW$(&HD7) & ") or "' in learn
+    assert "ChrW$(&HD7)" in learn
+    assert "ChartAccountName(" in learn
+    assert "T_COA" in learn
+
+
+# --- V1: a person's answer is final -----------------------------------------
+
+def test_change_handler_marks_a_person_code_final_and_writes_text():
+    cls = (kit.VBA_DIR / "ThisWorkbook.cls").read_text(encoding="utf-8")
+    table = (kit.VBA_DIR / "modGSTW_Table.bas").read_text(encoding="utf-8")
+
+    assert "Private Sub Workbook_SheetChange(" in cls
+    assert "SHEET_CODING" in cls
+    assert "Tbl(T_CODING)" in cls
+    assert 'ColIdx(coding, "Code")' in cls
+    assert '"Manual"' in cls
+    assert '"Reviewed By"' in cls
+    assert '"Reviewed At"' in cls
+    assert 'codeCell.NumberFormat = "@"' in cls
+    assert "Application.EnableEvents = False" in cls
+    assert "Application.EnableEvents = True" in cls
+    assert "On Error GoTo CleanFail" in cls and "Resume CleanExit" in cls
+    # The table constant really is tblCoding.
+    assert 'Public Const T_CODING As String = "tblCoding"' in table
+
+
+def test_auto_and_llm_coders_never_recode_a_manual_or_reviewed_row():
+    manual = re.compile(r'UCase\$\(CellText\([^)]*"Method"[^)]*\)\)\s*<>\s*"MANUAL"')
+    reviewed = re.compile(r'Len\(CellText\([^)]*"Reviewed By"[^)]*\)\)\s*=\s*0')
+
+    rules = (kit.VBA_DIR / "modGSTW_Rules.bas").read_text(encoding="utf-8")
+    llm = (kit.VBA_DIR / "modGSTW_LLM.bas").read_text(encoding="utf-8")
+    for source in (rules, llm):
+        assert manual.search(source), "Method Manual is not protected"
+        assert reviewed.search(source), "Reviewed By is not protected"
+
+
+def test_macro_written_codes_are_stored_as_text():
+    table = (kit.VBA_DIR / "modGSTW_Table.bas").read_text(encoding="utf-8")
+    rules = (kit.VBA_DIR / "modGSTW_Rules.bas").read_text(encoding="utf-8")
+    llm = (kit.VBA_DIR / "modGSTW_LLM.bas").read_text(encoding="utf-8")
+
+    assert "Public Sub SetCodeText(" in table
+    assert "SetCodeText coding, i, suggestion" in rules
+    assert "SetCodeText coding, rowIndex, codes(a)" in llm
+
+
+def test_coding_code_column_is_text_with_a_chart_dropdown(workbook):
+    ws = workbook[builder.CODING]
+    code_col = builder.CODING_COLS.index("Code") + 1
+    header_row = 4
+    assert ws.cell(row=header_row + 1, column=code_col).number_format == "@"
+    assert ws.cell(row=5000, column=code_col).number_format == "@"
+
+    code_dv = [
+        dv for dv in ws.data_validations.dataValidation
+        if dv.type == "list" and "tblCOA[Code]" in (dv.formula1 or "")
+    ]
+    assert code_dv, "Coding[Code] has no dropdown over tblCOA[Code]"
+    dv = code_dv[0]
+    assert dv.formula1 == 'INDIRECT("tblCOA[Code]")'
+    assert dv.allow_blank is True
+    assert dv.showErrorMessage is False
+    assert str(dv.sqref) == f"E{header_row + 1}:E5000"
+
+
+# --- V2: identical bank lines are kept, a re-import is still refused --------
+
+def test_bank_import_counts_identical_lines_within_the_file():
+    source = (kit.VBA_DIR / "modGSTW_Import.bas").read_text(encoding="utf-8")
+
+    # A dictionary counts how often each base fingerprint has appeared so far.
+    assert 'Set occurrences = CreateObject("Scripting.Dictionary")' in source
+    assert "occurrences.Exists(base)" in source
+    assert "occurrences(base) = occurrence" in source
+
+    # The stored fingerprint carries the occurrence: base & "#" & occurrence.
+    assert 'fingerprint = base & "#" & CStr(occurrence)' in source
+    assert "base = FingerprintOf(parsedDate, memo, amount, balance)" in source
+
+    # Rows written before the suffix existed are read as occurrence 1, so an
+    # old file that is re-imported still adds no rows.
+    assert 'If InStr(fp, "#") = 0 Then fp = fp & "#1"' in source
+
+
+def _demo_bank_rows(tmp_path):
+    script = Path(__file__).resolve().parents[1] / "scripts" / "make_demo_data.py"
+    spec = importlib.util.spec_from_file_location("make_demo_data", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    path = tmp_path / "sample-bank-2025q2.csv"
+    module.write_bank(path)
+    with path.open(newline="", encoding="utf-8") as handle:
+        return list(csv.DictReader(handle))
+
+
+def test_demo_bank_keeps_two_identical_coffees_on_eight_april(tmp_path):
+    coffees = [
+        row for row in _demo_bank_rows(tmp_path)
+        if row["Date"] == "08/04/2025"
+        and row["Description"] == "COFFEE CULTURE PONSONBY"
+    ]
+    assert len(coffees) == 2
+
+    # V2.1's "identical line": same date, memo and amount.
+    assert {
+        (row["Date"], row["Description"], row["Amount"]) for row in coffees
+    } == {("08/04/2025", "COFFEE CULTURE PONSONBY", "-4.50")}
+
+    # This export carries a balance column, so the running balance differs and
+    # the old fingerprint did not actually collapse these two. The occurrence
+    # counter is what protects the no-balance export where both balances are 0.
+    assert len({row["Balance"] for row in coffees}) == 2

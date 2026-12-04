@@ -32,6 +32,7 @@ Public Function AutoCode() As String
     Dim memory As Object
     Dim exactMemory As Object
     Dim chart As Object
+    Dim judgement As Object
     Dim signature As String
 
     Set coding = RequireTbl(T_CODING)
@@ -40,6 +41,7 @@ Public Function AutoCode() As String
     Set memory = BuildMemory(coding, False)
     Set exactMemory = BuildMemory(coding, True)
     Set chart = BuildChart(coa)
+    Set judgement = BuildJudgement(coa)
 
     ' Load the codes earlier workpapers taught us, once per session.
     EnsureMemoryLoaded
@@ -48,7 +50,9 @@ Public Function AutoCode() As String
 
     For i = 1 To DataRows(coding)
         If Len(CellText(coding, i, "Tx ID")) > 0 Then
-            If CellText(coding, i, "Status") = "Uncoded" Or Len(CellText(coding, i, "Code")) = 0 Then
+            If UCase$(CellText(coding, i, "Method")) <> "MANUAL" And _
+               Len(CellText(coding, i, "Reviewed By")) = 0 And _
+               (CellText(coding, i, "Status") = "Uncoded" Or Len(CellText(coding, i, "Code")) = 0) Then
                 memo = CellText(coding, i, "Memo")
                 amount = CellNum(coding, i, "Amount")
                 signature = MemoSignature(memo)
@@ -82,7 +86,16 @@ Public Function AutoCode() As String
                 If Len(suggestion) > 0 Then
                     status = "Coded"
                     If confidence < CfgNum("Cfg_MinConfidence") Then status = "Review"
-                    SetCell coding, i, "Code", suggestion
+                    ' A chart keyword is only a guess for accounts that need the
+                    ' accountant's call; memory and learned codes are evidence.
+                    If method = "Rule" Then
+                        If judgement.Exists(suggestion) Then
+                            status = "Review"
+                            reason = "Accountant decides: " & CStr(judgement(suggestion)) & _
+                                     " (business or private?)"
+                        End If
+                    End If
+                    SetCodeText coding, i, suggestion
                     SetCell coding, i, "Method", method
                     SetCell coding, i, "Confidence", confidence
                     SetCell coding, i, "Reason", reason
@@ -181,6 +194,34 @@ Private Function BuildChart(ByVal coa As ListObject) As Object
         End If
     Next i
     Set BuildChart = dict
+End Function
+
+' Accounts flagged Judgement = Y need the accountant to say whether the cost is
+' business or private. An older workbook without the column has no such accounts.
+Private Function BuildJudgement(ByVal coa As ListObject) As Object
+    Dim dict As Object
+    Dim i As Long
+    Dim code As String
+    Dim flag As String
+
+    Set dict = CreateObject("Scripting.Dictionary")
+    dict.CompareMode = 1
+
+    If ColIdx(coa, "Judgement") = 0 Then
+        Set BuildJudgement = dict
+        Exit Function
+    End If
+
+    For i = 1 To DataRows(coa)
+        code = CellText(coa, i, "Code")
+        flag = UCase$(CellText(coa, i, "Judgement"))
+        If Len(code) > 0 And (flag = "Y" Or flag = "YES") Then
+            If Not dict.Exists(code) Then
+                dict(code) = CellText(coa, i, "Account")
+            End If
+        End If
+    Next i
+    Set BuildJudgement = dict
 End Function
 
 Private Sub ScoreChart(ByVal chart As Object, ByVal memo As String, ByVal amount As Double, _

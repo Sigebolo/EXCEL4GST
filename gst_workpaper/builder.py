@@ -45,7 +45,7 @@ T_TX = "tblTx"
 T_CODING = "tblCoding"
 T_MEMORY = "tblMemory"
 
-COA_COLS = ("Code", "Account", "Type", "GST Treatment", "Keywords", "Active", "Notes")
+COA_COLS = ("Code", "Account", "Type", "GST Treatment", "Keywords", "Active", "Notes", "Judgement")
 TX_COLS = ("ID", "Date", "Memo", "Amount", "Balance", "Source", "Fingerprint", "Imported")
 CODING_COLS = (
     "Tx ID", "Date", "Memo", "Amount", "Code", "Account", "Type",
@@ -162,7 +162,8 @@ DEFAULT_COA = (
     ("340", "Computer & software", "Expense", "Standard", "microsoft;software;subscription;adobe;saas"),
     ("350", "Consulting & subcontractors", "Expense", "Standard", "consultant;contractor;subcontract"),
     ("360", "Entertainment", "Expense", "Standard 50%", "restaurant;cafe;coffee;lunch;hospitality"),
-    ("370", "Insurance", "Expense", "Exempt", "insurance;premium;policy"),
+    ("370", "Insurance", "Expense", "Standard", "insurance;premium;policy"),
+    ("375", "Life insurance", "Expense", "Exempt", "life insurance;life cover;aia life"),
     ("380", "Interest & finance", "Expense", "Exempt", "interest;finance;loan;hire purchase"),
     ("390", "Motor vehicle", "Expense", "Standard", "fuel;petrol;diesel;z energy;mobil;gull;bp;caltex;parking;rego;wof"),
     ("400", "Office & stationery", "Expense", "Standard", "office;stationery;warehouse stationery;mitre 10;bunnings"),
@@ -182,6 +183,10 @@ DEFAULT_COA = (
     ("3000", "Share capital", "Equity", "None", "share capital;capital introduced"),
     ("3100", "Retained earnings", "Equity", "None", "retained earnings;opening balance"),
 )
+
+# Accounts where a keyword hit still needs the accountant's call (business or
+# private?). Keyed by code so the default tuples stay the same width.
+COA_JUDGEMENT = {"360", "370", "375", "390", "480"}
 
 
 def _setup_sheet(wb: Workbook) -> None:
@@ -372,11 +377,12 @@ def _coa_sheet(wb: Workbook) -> int:
     header_row = 3
     _header_row(ws, header_row, COA_COLS, width={
         "Code": 10, "Account": 34, "Type": 12, "GST Treatment": 16,
-        "Keywords": 58, "Active": 8, "Notes": 30,
+        "Keywords": 58, "Active": 8, "Notes": 30, "Judgement": 11,
     })
     for offset, (code, account, kind, treatment, keywords) in enumerate(DEFAULT_COA):
         r = header_row + 1 + offset
-        values = (code, account, kind, treatment, keywords, "Y", "")
+        values = (code, account, kind, treatment, keywords, "Y", "",
+                  "Y" if code in COA_JUDGEMENT else "")
         for c, value in enumerate(values, start=1):
             cell = ws.cell(row=r, column=c, value=value)
             cell.font = BODY_FONT
@@ -386,21 +392,24 @@ def _coa_sheet(wb: Workbook) -> int:
             if c == 5:
                 cell.alignment = Alignment(vertical="center", wrap_text=False)
     last = header_row + len(DEFAULT_COA)
-    _add_table(ws, T_COA, f"A{header_row}:G{last}", style="TableStyleMedium7")
+    _add_table(ws, T_COA, f"A{header_row}:H{last}", style="TableStyleMedium7")
     ws.freeze_panes = f"A{header_row + 1}"
 
     type_dv = DataValidation(type="list", formula1='"' + ",".join(ACCOUNT_TYPES) + '"', allow_blank=True)
     treatment_dv = DataValidation(type="list", formula1='"' + ",".join(GST_TREATMENTS) + '"', allow_blank=True)
+    judgement_dv = DataValidation(type="list", formula1='"Y"', allow_blank=True)
     ws.add_data_validation(type_dv)
     ws.add_data_validation(treatment_dv)
+    ws.add_data_validation(judgement_dv)
     type_dv.add(f"C{header_row + 1}:C{header_row + 500}")
     treatment_dv.add(f"D{header_row + 1}:D{header_row + 500}")
+    judgement_dv.add(f"H{header_row + 1}:H{header_row + 500}")
 
     ws["A2"] = ("Type drives the GST101 boxes. GST Treatment drives GST: Standard is 15/115, "
                 "Standard 50% claims half (entertainment), Zero keeps the sale in Box 5/6 with no GST, "
                 "Exempt and None pay no GST and stay out of Box 5.")
     ws["A2"].font = NOTE_FONT
-    ws.merge_cells("A2:G2")
+    ws.merge_cells("A2:H2")
     _defined_name(wb, "COA_FirstDataRow", f"'{COA}'!$A${header_row + 1}")
     return last
 
@@ -477,6 +486,18 @@ def _coding_sheet(wb: Workbook) -> None:
         elif name == "Confidence":
             cell.number_format = "0.00"
     _add_table(ws, T_CODING, f"A{header_row}:Q{header_row + 1}", style="TableStyleMedium2")
+    code_col = CODING_COLS.index("Code") + 1
+    code_letter = get_column_letter(code_col)
+    for row in range(r, 5001):
+        ws.cell(row=row, column=code_col).number_format = "@"
+    code_dv = DataValidation(
+        type="list",
+        formula1='INDIRECT("tblCOA[Code]")',
+        allow_blank=True,
+        showErrorMessage=False,
+    )
+    ws.add_data_validation(code_dv)
+    code_dv.add(f"{code_letter}{r}:{code_letter}5000")
     ws.freeze_panes = f"E{header_row + 1}"
     ws.column_dimensions["D"].width = 14
 
@@ -833,7 +854,7 @@ def _apply_setup_values(wb: Workbook, *, client, period, coa) -> None:
         table = sheet.tables[T_COA]
         old_last = int(table.ref.rsplit(":", 1)[1][1:])
         clear_to = max(old_last, header_row + 200, header_row + len(rows))
-        for row in sheet.iter_rows(min_row=header_row + 1, max_row=clear_to, max_col=7):
+        for row in sheet.iter_rows(min_row=header_row + 1, max_row=clear_to, max_col=len(COA_COLS)):
             for cell in row:
                 cell.value = None
         for offset, row_values in enumerate(rows):
@@ -848,7 +869,7 @@ def _apply_setup_values(wb: Workbook, *, client, period, coa) -> None:
                 if c == 1:
                     cell.number_format = "@"
         last = header_row + max(len(rows), 1)
-        sheet.tables[T_COA].ref = f"A{header_row}:G{last}"
+        sheet.tables[T_COA].ref = f"A{header_row}:H{last}"
 
 
 def workbook_filename(client_name: str = "", start=None, end=None) -> str:
