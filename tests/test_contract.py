@@ -920,6 +920,31 @@ def test_finish_error_popup_is_plain_but_audit_keeps_the_source():
     assert 'AuditLog "ERROR " & step, logged' in report
 
 
+def test_finish_and_scan_stop_on_old_template_with_accountant_words():
+    """Old-template workbooks (no History tables) stop Finish and Scan before
+    LoadHeaderMap with the same plain, three-part accountant message - never
+    the technical RequireTbl text."""
+    text = (kit.VBA_DIR / "modGSTW_History.bas").read_text(encoding="utf-8")
+    check = "If Tbl(T_HISTORY) Is Nothing Or Tbl(T_HEADERMAP) Is Nothing Then"
+
+    finish = _vba_proc(text, "Public Sub FinishHistory(", "\nEnd Sub")
+    assert check in finish
+    assert finish.index(check) < finish.index("LoadHeaderMap")
+    assert finish.index(check) < finish.index("ApplyMappingList")
+    assert "WarnOldTemplate" in finish
+
+    scan = _vba_proc(text, "Private Sub RunScan(", "\nEnd Sub")
+    assert check in scan
+    assert "WarnOldTemplate" in scan
+
+    words = _vba_proc(text, "Private Sub WarnOldTemplate()", "\nEnd Sub")
+    assert "older template" in words
+    assert "Download the current template" in words
+    assert "Eat old workpapers" in words
+    for leak in ("RequireTbl", "tblHeaderMap"):
+        assert leak not in words
+
+
 def test_user_error_text_no_longer_says_fix_the_message():
     for path in sorted(kit.VBA_DIR.glob("*.bas")):
         assert "Fix the message" not in path.read_text(encoding="utf-8")

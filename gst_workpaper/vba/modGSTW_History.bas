@@ -122,6 +122,16 @@ Fail:
     ReportError "Scan again", Err.Description
 End Sub
 
+' Old-template workbooks have no History tables. Give the accountant the plain
+' three-part story instead of the technical RequireTbl text, and leave the
+' workbook untouched.
+Private Sub WarnOldTemplate()
+    MsgBox "This workbook was made from an older template, so the History sheet it needs is missing." & vbCrLf & vbCrLf & _
+           "Nothing was learned and no file was changed." & vbCrLf & vbCrLf & _
+           "Download the current template, open it, then run 0. Eat old workpapers again.", _
+           vbExclamation, "GST workpaper"
+End Sub
+
 ' Finish: answers become memory. Every coded row is written as a payee-level
 ' rule (blank Amount) with Source = History; the same payee seen twice counts
 ' its Uses twice, and a second code for one payee stays a second row so the
@@ -139,6 +149,12 @@ Public Sub FinishHistory()
     Dim saved As String
 
     On Error GoTo Fail
+
+    If Tbl(T_HISTORY) Is Nothing Or Tbl(T_HEADERMAP) Is Nothing Then
+        AuditLog "ERROR Finish", "old template: History tables missing"
+        WarnOldTemplate
+        Exit Sub
+    End If
 
     LoadHeaderMap
     ' Counted before applying: the answers typed on the mapping list are the
@@ -434,8 +450,7 @@ Private Sub RunScan(ByVal folder As String)
     Dim unmapped As Long
 
     If Tbl(T_HISTORY) Is Nothing Or Tbl(T_HEADERMAP) Is Nothing Then
-        MsgBox "This workbook has no History sheet. Rebuild it from the current template.", _
-               vbExclamation, "GST workpaper"
+        WarnOldTemplate
         Exit Sub
     End If
 
