@@ -18,7 +18,7 @@ Requirements: `requirements.md`. Design: `design.md`. Order matters; each task e
 - [x] 5. Heading resolution + header map load/save + mapping list. _(R4)_
 - [x] 6. Finish: idempotent per file, memory write, save memory + header map, Audit per file,
       summary message. _(R5, R7)_
-- [ ] 7. Synthetic fixtures (`tests/fixtures_history.py`) and contract tests from the design.
+- [x] 7. Synthetic fixtures (`tests/fixtures_history.py`) and contract tests from the design.
 - [ ] 8. Windows run sheet section + run it in Excel on both fixtures and on a copy of the
       #1119 workpaper; paste the summary message and a screenshot of History into the
       issue. _(Acceptance)_
