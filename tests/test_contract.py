@@ -398,3 +398,37 @@ def test_a_learned_code_is_evidence_not_a_guess():
     # memory hits would just echo the workbook back into the file.
     assert 'UCase$(CellText(coding, i, "Method")) = "MANUAL"' in learn
     assert 'UCase$(CellText(coding, i, "Method")) = "LLM"' in learn
+
+
+# --- The file must open in Excel (found 2026-12-04 by opening the build in Excel 16) -------
+# openpyxl writes whatever it is given; Excel then refuses the whole workbook
+# (Workbooks.Open fails, no repair offered). Both checks below caught a real build.
+
+_BUILTIN_SAFE_FORMAT = re.compile(r'^[#0,.;%()\[\]\-_ /:"A-Za-z@*?]*$')
+
+
+def test_stored_formulas_never_use_the_this_row_shorthand(tmp_path):
+    """`[@Col]` is display syntax; a stored formula must say `tbl[[#This Row],[Col]]`."""
+    path = builder.build_workbook(tmp_path / "w.xlsx", client=CLIENT, period=PERIOD)
+    with zipfile.ZipFile(path) as zf:
+        sheets = [n for n in zf.namelist() if n.startswith("xl/worksheets/sheet")]
+        offenders = [(n, f) for n in sheets
+                     for f in re.findall(r"<f>([^<]*)</f>", zf.read(n).decode("utf-8"))
+                     if "[@" in f]
+    assert not offenders, offenders[:3]
+
+
+def test_this_row_rewrite_fires_on_both_shorthand_forms():
+    """The rewrite must still catch both forms (a guard that cannot fire proves nothing)."""
+    out = builder._file_formula('=IF([@[GST Treatment]]="x",[@Amount],0)', "tblCoding")
+    assert out == '=IF(tblCoding[[#This Row],[GST Treatment]]="x",tblCoding[[#This Row],[Amount]],0)'
+
+
+def test_number_formats_are_formats_not_help_text(tmp_path):
+    """A sentence passed where a number format belongs makes Excel reject the file."""
+    path = builder.build_workbook(tmp_path / "w.xlsx", client=CLIENT, period=PERIOD)
+    with zipfile.ZipFile(path) as zf:
+        styles = zf.read("xl/styles.xml").decode("utf-8")
+    codes = re.findall(r'formatCode="([^"]*)"', styles)
+    bad = [c for c in codes if ". " in c or len(c) > 40]
+    assert not bad, bad

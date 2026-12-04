@@ -229,9 +229,9 @@ def _setup_sheet(wb: Workbook) -> None:
     row = field(row, "GST rate", 0.15, "Cfg_GSTRate", "0.00%",
                 "NZ standard rate is 15%.")
     row = field(row, "Prepared by", "", "Cfg_PreparedBy")
-    row = field(row, "Date order in bank files", "DMY", "Cfg_DateOrder",
+    row = field(row, "Date order in bank files", "DMY", "Cfg_DateOrder", None,
                 "DMY, MDY or Auto. DMY suits NZ bank exports.")
-    row = field(row, "Bank / account label", "", "Cfg_BankName",
+    row = field(row, "Bank / account label", "", "Cfg_BankName", None,
                 "Printed on the workpaper, e.g. ANZ 01-0123-4567890-00.")
     row = field(row, "Opening bank balance", 0, "Cfg_OpeningBalance", MONEY,
                 "Balance on the day before the first imported line. Lets the movement reconcile "
@@ -431,6 +431,20 @@ def _bank_sheet(wb: Workbook) -> str:
     return f"A{header_row}:H{header_row + 1}"
 
 
+def _file_formula(formula: str, table: str) -> str:
+    """The `[@Col]` / `[@[Col Name]]` shorthand is Excel *display* syntax only.
+
+    A cell formula stored in the file must spell the this-row reference out as
+    `tbl[[#This Row],[Col]]`; Excel refuses to open a workbook that stores the
+    shorthand (verified in Excel 16 on 2026-12-04: Workbooks.Open fails outright).
+    VBA `.Formula` assignments go through Excel's own parser, so they may keep `@`.
+    """
+    formula = re.sub(r"\[@\[([^\]]+)\]\]", lambda m: "%s[[#This Row],[%s]]" % (table, m.group(1)),
+                     formula)
+    return re.sub(r"\[@([^\[\]]+)\]", lambda m: "%s[[#This Row],[%s]]" % (table, m.group(1)),
+                  formula)
+
+
 def _coding_sheet(wb: Workbook) -> None:
     ws = wb.create_sheet(CODING)
     ws.sheet_properties.tabColor = ACCENT
@@ -469,7 +483,7 @@ def _coding_sheet(wb: Workbook) -> None:
         cell.fill = PAPER_FILL
         cell.font = BODY_FONT
         if name in formulas:
-            cell.value = formulas[name]
+            cell.value = _file_formula(formulas[name], T_CODING)
         if name in ("Amount", "GST", "Net"):
             cell.number_format = MONEY
         elif name == "Date":

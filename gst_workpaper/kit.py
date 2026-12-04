@@ -50,6 +50,14 @@ def build_download(
     out_dir: Optional[Path] = None,
 ) -> Download:
     """Generate the download and return its path, name and media type."""
+    # Refuse before building anything: an .xlsm or a kit without macros installs nothing.
+    # (Until 2026-12-04 the Excel build path always failed to open the workbook, so only the
+    # kit path ever reached this check.)
+    if not any(path.suffix.lower() in (".bas", ".cls") for path in VBA_DIR.glob("*")):
+        raise RuntimeError(
+            f"No VBA modules in {VBA_DIR}. The kit would install nothing; "
+            "package the vba folder with the Python package."
+        )
     target_dir = Path(out_dir) if out_dir else Path(tempfile.mkdtemp(prefix="gstwp-"))
     target_dir.mkdir(parents=True, exist_ok=True)
 
