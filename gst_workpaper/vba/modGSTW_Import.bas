@@ -44,6 +44,7 @@ Public Function ImportBankFile(ByVal filePath As String) As String
 
     Dim occurrences As Object
     Dim base As String
+    Dim legacyBase As String
     Dim occurrence As Long
 
     Dim accepted As Long
@@ -122,6 +123,11 @@ Public Function ImportBankFile(ByVal filePath As String) As String
     ' them as occurrence 1.
     Dim seen As Object
     Set seen = CreateObject("Scripting.Dictionary")
+    ' Fingerprints written before V3 used an ASCII-only memo rule. Keep a
+    ' snapshot of the stored rows so a legacy hash can still be recognised,
+    ' without letting a newly accepted row hide a later line in this file.
+    Dim legacyStored As Object
+    Set legacyStored = CreateObject("Scripting.Dictionary")
     Dim existing As Long
     For existing = 1 To DataRows(bankTbl)
         Dim fp As String
@@ -129,6 +135,7 @@ Public Function ImportBankFile(ByVal filePath As String) As String
         If Len(fp) > 0 Then
             If InStr(fp, "#") = 0 Then fp = fp & "#1"
             seen(fp) = True
+            legacyStored(fp) = True
         End If
     Next existing
 
@@ -168,6 +175,7 @@ Public Function ImportBankFile(ByVal filePath As String) As String
 
                     Dim fingerprint As String
                     base = FingerprintOf(parsedDate, memo, amount, balance)
+                    legacyBase = FingerprintOfLegacy(parsedDate, memo, amount, balance)
                     If occurrences.Exists(base) Then
                         occurrence = occurrences(base) + 1
                     Else
@@ -176,7 +184,9 @@ Public Function ImportBankFile(ByVal filePath As String) As String
                     occurrences(base) = occurrence
                     fingerprint = base & "#" & CStr(occurrence)
 
-                    If seen.Exists(fingerprint) Then
+                    If seen.Exists(fingerprint) Or _
+                       legacyStored.Exists(legacyBase) Or _
+                       legacyStored.Exists(legacyBase & "#" & CStr(occurrence)) Then
                         duplicates = duplicates + 1
                     Else
                         accepted = accepted + 1
@@ -574,6 +584,38 @@ Private Function FingerprintOf(ByVal d As Date, ByVal memo As String, ByVal amou
     key = Format$(d, "yyyymmdd") & "|" & NormaliseMemo(memo) & "|" & _
           Format$(amount, "0.00") & "|" & Format$(balance, "0.00")
     FingerprintOf = SimpleHash(key)
+End Function
+
+' The hash a pre-V3 workbook stored for this line. New rows still use
+' FingerprintOf, but a re-import has to recognise the old hash as the same line.
+Private Function FingerprintOfLegacy(ByVal d As Date, ByVal memo As String, ByVal amount As Double, _
+                                     ByVal balance As Double) As String
+    Dim key As String
+    key = Format$(d, "yyyymmdd") & "|" & NormaliseMemoLegacy(memo) & "|" & _
+          Format$(amount, "0.00") & "|" & Format$(balance, "0.00")
+    FingerprintOfLegacy = SimpleHash(key)
+End Function
+
+' Frozen copy of the pre-V3 ASCII-only memo rule, used only to recognise
+' fingerprints and memory keys written by older workbooks. Do not change it.
+Public Function NormaliseMemoLegacy(ByVal memo As String) As String
+    Dim i As Long
+    Dim ch As String
+    Dim out As String
+    Dim lastSpace As Boolean
+
+    memo = UCase$(Trim$(memo))
+    For i = 1 To Len(memo)
+        ch = Mid$(memo, i, 1)
+        If (ch >= "A" And ch <= "Z") Or (ch >= "0" And ch <= "9") Then
+            out = out & ch
+            lastSpace = False
+        ElseIf Not lastSpace Then
+            out = out & " "
+            lastSpace = True
+        End If
+    Next i
+    NormaliseMemoLegacy = Trim$(out)
 End Function
 
 Public Function NormaliseMemo(ByVal memo As String) As String

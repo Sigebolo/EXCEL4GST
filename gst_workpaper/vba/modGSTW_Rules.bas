@@ -34,6 +34,7 @@ Public Function AutoCode() As String
     Dim chart As Object
     Dim judgement As Object
     Dim signature As String
+    Dim legacySignature As String
 
     Set coding = RequireTbl(T_CODING)
     Set coa = RequireTbl(T_COA)
@@ -56,6 +57,7 @@ Public Function AutoCode() As String
                 memo = CellText(coding, i, "Memo")
                 amount = CellNum(coding, i, "Amount")
                 signature = MemoSignature(memo)
+                legacySignature = MemoSignatureLegacy(memo)
 
                 suggestion = ""
                 confidence = 0
@@ -74,7 +76,7 @@ Public Function AutoCode() As String
                     method = "Memory"
                 Else
                     ' What previous workpapers decided for this payee.
-                    suggestion = LearnedCode(signature, amount, confidence, reason)
+                    suggestion = LearnedCode(signature, amount, confidence, reason, legacySignature)
                     If Len(suggestion) > 0 Then
                         method = "Learned"
                     Else
@@ -130,12 +132,20 @@ End Function
 ' A payee signature: letters and digits only, so "BUNNINGS 4835****1088" and
 ' "Bunnings-9518" do not become two different suppliers.
 Public Function MemoSignature(ByVal memo As String) As String
-    Dim normal As String
+    MemoSignature = SignatureFromNormalised(NormaliseMemo(memo))
+End Function
+
+' The signature a pre-V3 workbook used for the same memo. Memory keys written
+' with the old ASCII rule still have to match, without rewriting the rows.
+Public Function MemoSignatureLegacy(ByVal memo As String) As String
+    MemoSignatureLegacy = SignatureFromNormalised(NormaliseMemoLegacy(memo))
+End Function
+
+Private Function SignatureFromNormalised(ByVal normal As String) As String
     Dim tokens() As String
     Dim i As Long
     Dim out As String
 
-    normal = NormaliseMemo(memo)
     tokens = Split(normal, " ")
     ' First three tokens carry the supplier on a bank line; the rest are card
     ' numbers, times and reference junk.
@@ -145,7 +155,7 @@ Public Function MemoSignature(ByVal memo As String) As String
             out = out & tokens(i)
         End If
     Next i
-    MemoSignature = Left$(out, 40)
+    SignatureFromNormalised = Left$(out, 40)
 End Function
 
 ' WithIncludeAmount = True keys the memory by payee and exact amount, which

@@ -103,7 +103,8 @@ End Function
 ' Ambiguous memory returns the leading code with a low confidence, so the row
 ' lands in Review with both codes named in the reason.
 Public Function LearnedCode(ByVal signature As String, ByVal amount As Double, _
-                            ByRef confidence As Double, ByRef reason As String) As String
+                            ByRef confidence As Double, ByRef reason As String, _
+                            Optional ByVal legacySignature As String = "") As String
     Dim lo As ListObject
     Dim i As Long
     Dim key As String
@@ -127,6 +128,8 @@ Public Function LearnedCode(ByVal signature As String, ByVal amount As Double, _
     Dim matchType As Long
     Dim compactKey As String
     Dim compactSig As String
+    Dim legacyKey As String
+    Dim legacyCompact As String
     Dim bestLen As Long
     Dim bestKey As String
     Dim anyExact As Boolean
@@ -148,6 +151,7 @@ Public Function LearnedCode(ByVal signature As String, ByVal amount As Double, _
     If lo Is Nothing Then Exit Function
 
     key = UCase$(Trim$(signature))
+    legacyKey = UCase$(Trim$(legacySignature))
     If Len(key) = 0 Then Exit Function
 
     Set weights = CreateObject("Scripting.Dictionary")
@@ -157,23 +161,16 @@ Public Function LearnedCode(ByVal signature As String, ByVal amount As Double, _
     Set lastSeen = CreateObject("Scripting.Dictionary")
     Set matches = CreateObject("Scripting.Dictionary")
     compactSig = Replace(key, " ", "")
+    legacyCompact = Replace(legacyKey, " ", "")
 
     For i = 1 To DataRows(lo)
         rowKey = UCase$(Trim$(CellText(lo, i, "Key")))
         If Len(rowKey) > 0 Then
-            matchType = 0
-            If rowKey = key Then
-                matchType = 1
-            ElseIf Len(key) > Len(rowKey) Then
-                If Left$(key, Len(rowKey) + 1) = rowKey & " " Then
-                    If WordCount(rowKey) >= 2 Then matchType = 2
-                End If
-            End If
-            If matchType = 0 Then
-                compactKey = Replace(rowKey, " ", "")
-                If Len(compactKey) >= 6 Then
-                    If Left$(compactSig, Len(compactKey)) = compactKey Then matchType = 3
-                End If
+            ' Try the current signature first; fall back to the pre-V3 one so
+            ' memory rows loaded from an older CSV still match.
+            matchType = SignatureMatchType(rowKey, key, compactSig)
+            If matchType = 0 And Len(legacyKey) > 0 Then
+                matchType = SignatureMatchType(rowKey, legacyKey, legacyCompact)
             End If
 
             If matchType > 0 Then
@@ -299,6 +296,25 @@ Public Function LearnedCode(ByVal signature As String, ByVal amount As Double, _
     End If
     If Len(CStr(lastSeen(topCode))) > 0 Then reason = reason & ", last " & CStr(lastSeen(topCode))
     If Not anyExact And Len(bestKey) > 0 Then reason = reason & " (matched '" & bestKey & "')"
+End Function
+
+Private Function SignatureMatchType(ByVal rowKey As String, ByVal key As String, _
+                                    ByVal compactSig As String) As Long
+    Dim compactKey As String
+
+    If rowKey = key Then
+        SignatureMatchType = 1
+    ElseIf Len(key) > Len(rowKey) Then
+        If Left$(key, Len(rowKey) + 1) = rowKey & " " Then
+            If WordCount(rowKey) >= 2 Then SignatureMatchType = 2
+        End If
+    End If
+    If SignatureMatchType = 0 Then
+        compactKey = Replace(rowKey, " ", "")
+        If Len(compactKey) >= 6 Then
+            If Left$(compactSig, Len(compactKey)) = compactKey Then SignatureMatchType = 3
+        End If
+    End If
 End Function
 
 Private Function WordCount(ByVal text As String) As Long

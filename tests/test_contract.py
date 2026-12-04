@@ -539,10 +539,182 @@ def test_normalise_memo_keeps_non_ascii_letters_and_folds_macrons():
     assert 'Case &H16A, &H16B: folded = "U"' in source
 
 
+# --- OCR HIGH #1: legacy fingerprints and memory keys -----------------------
+
+def _is_letter_code(code):
+    ranges = (
+        (0xC0, 0xD6), (0xD8, 0xF6), (0xF8, 0x2AF),
+        (0x370, 0x37D), (0x37F, 0x3FF),
+        (0x400, 0x4FF),
+        (0x531, 0x556), (0x561, 0x587),
+        (0x900, 0x97F),
+        (0x1E00, 0x1EFF),
+        (0x3041, 0x3096), (0x30A1, 0x30FA), (0x30FC, 0x30FF),
+        (0x3400, 0x4DBF),
+        (0x4E00, 0x9FFF),
+        (0xAC00, 0xD7AF),
+        (0xF900, 0xFAFF),
+        (0x20000, 0x2FA1F),
+    )
+    return any(lo <= code <= hi for lo, hi in ranges)
+
+
+def _normalise_memo_legacy(memo):
+    """Python mirror of the frozen pre-V3 ASCII-only rule."""
+    memo = memo.strip().upper()
+    out = []
+    last_space = False
+    for ch in memo:
+        if ("A" <= ch <= "Z") or ("0" <= ch <= "9"):
+            out.append(ch)
+            last_space = False
+        elif not last_space:
+            out.append(" ")
+            last_space = True
+    return "".join(out).strip()
+
+
+def _normalise_memo(memo):
+    """Python mirror of the current Unicode-aware, macron-folding rule."""
+    folds = {
+        0x100: "A", 0x101: "A", 0x112: "E", 0x113: "E",
+        0x12A: "I", 0x12B: "I", 0x14C: "O", 0x14D: "O",
+        0x16A: "U", 0x16B: "U",
+    }
+    memo = memo.strip()
+    out = []
+    last_space = False
+    for ch in memo:
+        code = ord(ch)
+        folded = folds.get(code, "")
+        if folded:
+            out.append(folded)
+            last_space = False
+        elif ("A" <= ch <= "Z") or ("a" <= ch <= "z") or ("0" <= ch <= "9"):
+            out.append(ch.upper())
+            last_space = False
+        elif code > 127 and _is_letter_code(code):
+            out.append(ch.upper())
+            last_space = False
+        elif not last_space:
+            out.append(" ")
+            last_space = True
+    return "".join(out).strip()
+
+
+def _signature_from_normalised(normal):
+    out = []
+    for i, token in enumerate(normal.split(" ")):
+        if token and i < 3:
+            out.append(token)
+    return " ".join(out)[:40]
+
+
+def _signature(memo):
+    return _signature_from_normalised(_normalise_memo(memo))
+
+
+def _signature_legacy(memo):
+    return _signature_from_normalised(_normalise_memo_legacy(memo))
+
+
+def _signature_match_type(row_key, key, compact_sig):
+    if row_key == key:
+        return 1
+    if (len(key) > len(row_key) and key[:len(row_key) + 1] == row_key + " "
+            and len(row_key.split()) >= 2):
+        return 2
+    compact_key = row_key.replace(" ", "")
+    if len(compact_key) >= 6 and compact_sig.startswith(compact_key):
+        return 3
+    return 0
+
+
+def _fingerprint_key(d, memo, amount, balance, normalise):
+    return f"{d}|{normalise(memo)}|{amount:.2f}|{balance:.2f}"
+
+
+def _legacy_duplicate(stored, base, legacy_base, occurrence):
+    """The lookup the VBA now performs: current hash, or the legacy hash."""
+    return (
+        f"{base}#{occurrence}" in stored
+        or legacy_base in stored
+        or f"{legacy_base}#{occurrence}" in stored
+    )
+
+
+def test_legacy_normaliser_is_frozen_and_ascii_only():
+    source = (kit.VBA_DIR / "modGSTW_Import.bas").read_text(encoding="utf-8")
+    legacy = _vba_proc(source, "Public Function NormaliseMemoLegacy(", "\nEnd Function")
+    assert 'memo = UCase$(Trim$(memo))' in legacy
+    assert '(ch >= "A" And ch <= "Z") Or (ch >= "0" And ch <= "9")' in legacy
+    assert "IsLetterCode" not in legacy
+    # The current normaliser is still Unicode-aware (V3 must not be undone).
+    assert "AscW(ch) > 127" in source
+    assert "IsLetterCode" in source
+
+
+def test_ascii_memo_has_the_same_legacy_and_current_fingerprint():
+    memo = "CAFE 123 PONSONBY"
+    assert _normalise_memo(memo) == _normalise_memo_legacy(memo)
+    assert _fingerprint_key("20250408", memo, -4.5, 0, _normalise_memo) == \
+        _fingerprint_key("20250408", memo, -4.5, 0, _normalise_memo_legacy)
+
+
+def test_legacy_fingerprint_is_recognised_on_reimport():
+    source = (kit.VBA_DIR / "modGSTW_Import.bas").read_text(encoding="utf-8")
+    assert "Private Function FingerprintOfLegacy" in source
+    assert "legacyBase = FingerprintOfLegacy(parsedDate, memo, amount, balance)" in source
+    assert "legacyStored.Exists(legacyBase)" in source
+    assert 'legacyStored.Exists(legacyBase & "#" & CStr(occurrence))' in source
+    # New rows keep the current fingerprint format.
+    assert 'fingerprint = base & "#" & CStr(occurrence)' in source
+
+    memo = "M\u0101ori Caf\u00e9 \u4e2d\u6587"
+    current_base = _fingerprint_key("20250408", memo, -12.0, 100.0, _normalise_memo)
+    legacy_base = _fingerprint_key("20250408", memo, -12.0, 100.0, _normalise_memo_legacy)
+    assert current_base != legacy_base, "the bug needs a memo the two rules normalise differently"
+
+    # The old workbook stored the legacy hash; re-importing the same line must
+    # be seen as a duplicate, not accepted as a second row.
+    stored = {f"{legacy_base}#1"}
+    assert f"{current_base}#1" not in stored  # the old lookup would miss it
+    assert _legacy_duplicate(stored, current_base, legacy_base, 1)
+
+    # Simulate the re-import: the legacy-stored workbook accepts zero rows.
+    seen = set(stored)
+    accepted = 0
+    if not _legacy_duplicate(seen, current_base, legacy_base, 1):
+        accepted += 1
+        seen.add(f"{current_base}#1")
+    assert accepted == 0
+
+    # A second identical line in the same file still has its own occurrence.
+    stored.add(f"{legacy_base}#2")
+    assert _legacy_duplicate(stored, current_base, legacy_base, 2)
+
+
+def test_legacy_memory_key_still_matches_learned_code():
+    learn = (kit.VBA_DIR / "modGSTW_Learn.bas").read_text(encoding="utf-8")
+    rules = (kit.VBA_DIR / "modGSTW_Rules.bas").read_text(encoding="utf-8")
+    assert 'Optional ByVal legacySignature As String = ""' in learn
+    assert "legacyKey = UCase$(Trim$(legacySignature))" in learn
+    assert "SignatureMatchType(rowKey, legacyKey, legacyCompact)" in learn
+    assert "legacySignature = MemoSignatureLegacy(memo)" in rules
+    assert "LearnedCode(signature, amount, confidence, reason, legacySignature)" in rules
+
+    memo = "M\u0101ori Caf\u00e9"
+    current = _signature(memo)
+    legacy = _signature_legacy(memo)
+    assert current != legacy, "the bug needs a payee the two rules signature differently"
+
+    # The stored row carries the legacy key; the lookup now falls back to it.
+    assert _signature_match_type(legacy, current, current.replace(" ", "")) == 0
+    assert _signature_match_type(legacy, legacy, legacy.replace(" ", "")) == 1
+
+
 def test_learned_code_has_word_and_compact_prefix_passes():
     learn = (kit.VBA_DIR / "modGSTW_Learn.bas").read_text(encoding="utf-8")
-    # Exact keys win; otherwise a whole-word prefix (>= 2 words) or a compact
-    # prefix (>= 6 letters/digits, spaces removed) is tried.
     assert "matches(i) = matchType" in learn
     assert 'Left$(key, Len(rowKey) + 1) = rowKey & " "' in learn
     assert "WordCount(rowKey) >= 2" in learn
