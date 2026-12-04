@@ -652,3 +652,98 @@ def test_demo_bank_keeps_two_identical_coffees_on_eight_april(tmp_path):
     # the old fingerprint did not actually collapse these two. The occurrence
     # counter is what protects the no-balance export where both balances are 0.
     assert len({row["Balance"] for row in coffees}) == 2
+
+
+# --- Eat old workpapers: the History sheet shell ---------------------------
+
+def test_history_sheet_sits_right_after_memory(workbook):
+    assert builder.HISTORY in workbook.sheetnames
+    names = workbook.sheetnames
+    assert names.index(builder.HISTORY) == names.index(builder.MEMORY) + 1
+
+
+def test_history_tables_carry_their_contract_columns(workbook):
+    ws = workbook[builder.HISTORY]
+    history = ws.tables[builder.T_HISTORY]
+    header_map = ws.tables[builder.T_HEADERMAP]
+
+    assert [c.name for c in history.tableColumns] == list(builder.HISTORY_COLS)
+    assert [c.name for c in header_map.tableColumns] == list(builder.HEADERMAP_COLS)
+    assert builder.HISTORY_COLS == (
+        "File", "Sheet", "Row", "Layout", "Payee", "Heading", "Code", "Status", "Reason",
+    )
+    assert builder.HEADERMAP_COLS == ("Heading", "Rows", "Samples", "Code", "Status")
+
+
+def test_history_dropdowns_and_green_code_input(workbook):
+    ws = workbook[builder.HISTORY]
+    validations = ws.data_validations.dataValidation
+
+    layout_dv = [
+        dv for dv in validations
+        if dv.type == "list" and "Vertical,Horizontal,Skip" in (dv.formula1 or "")
+    ]
+    assert layout_dv, "History[Layout] has no Vertical/Horizontal/Skip dropdown"
+
+    code_dv = [
+        dv for dv in validations
+        if dv.type == "list" and (dv.formula1 or "") == builder.HEADER_MAP_CODES
+    ]
+    assert code_dv, "HeaderMap[Code] has no chart-plus-IGNORE dropdown"
+
+    # The helper the dropdown reads starts with IGNORE, then the chart codes.
+    assert ws["Z2"].value == "IGNORE"
+    helper = [ws.cell(row=r, column=26).value for r in range(2, 40)]
+    assert builder.DEFAULT_COA[0][0] in helper
+    assert builder.HEADER_MAP_CODES in workbook.defined_names
+
+    # Green input fill on Code only, not on the other mapping columns.
+    map_start = 11
+    code_col = map_start + builder.HEADERMAP_COLS.index("Code")
+    heading_col = map_start + builder.HEADERMAP_COLS.index("Heading")
+    code_cell = ws.cell(row=9, column=code_col)
+    heading_cell = ws.cell(row=9, column=heading_col)
+    assert code_cell.fill.fgColor.rgb == builder.ACCENT_FILL.fgColor.rgb
+    assert heading_cell.fill.fgColor.rgb != builder.ACCENT_FILL.fgColor.rgb
+
+
+def test_setup_has_the_header_map_file_setting(workbook):
+    assert "Cfg_HeaderMapPath" in workbook.defined_names
+    cell = _named_cell(workbook, "Cfg_HeaderMapPath")
+    assert cell.value == "GST_HeaderMap.csv"
+
+    setup = workbook[builder.SETUP]
+    assert setup.cell(row=cell.row, column=cell.column - 1).value == "Header map file"
+    memory = _named_cell(workbook, "Cfg_MemoryPath")
+    assert cell.row == memory.row + 1
+
+
+def test_home_has_eat_old_workpapers_above_step_one():
+    ui = (kit.VBA_DIR / "modGSTW_UI.bas").read_text(encoding="utf-8")
+    assert "0   Eat old workpapers" in ui
+    assert '"GSTW_EatOldWorkpapers"' in ui
+    assert ui.index("0   Eat old workpapers") < ui.index("1   Import bank file")
+    assert "Actions(ws)" in ui
+    assert "GSTW_HistoryScanAgain" in ui and "GSTW_HistoryFinish" in ui
+    assert "If i >= 4 Then" not in ui
+
+
+def test_history_module_exists_with_option_explicit():
+    path = kit.VBA_DIR / "modGSTW_History.bas"
+    assert path.exists()
+    text = path.read_text(encoding="utf-8")
+    assert 'Attribute VB_Name = "modGSTW_History"' in text
+    assert "Option Explicit" in text
+    assert text.isascii(), "VBA sources must stay pure ASCII"
+    for macro in ("GSTW_EatOldWorkpapers", "GSTW_HistoryScanAgain", "GSTW_HistoryFinish"):
+        assert f"Public Sub {macro}(" in text
+    assert 'MsgBox "Eat old workpapers is not built yet."' in text
+
+
+def test_guide_starts_with_the_old_workpapers_note(workbook):
+    guide = workbook[builder.GUIDE]
+    values = [guide.cell(row=r, column=2).value for r in range(1, 12)]
+    assert "Start here with old workpapers" in values
+    note_row = values.index("Start here with old workpapers") + 1
+    body = guide.cell(row=note_row + 1, column=2).value
+    assert body.count("\n") == 2, "the note must be three lines"

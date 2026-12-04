@@ -7,6 +7,7 @@ Option Explicit
 Private Sub Workbook_Open()
     On Error Resume Next
     EnsureButtons
+    EnsureButtons SHEET_HISTORY
     Recalculate
     RefreshStatus
     On Error GoTo 0
