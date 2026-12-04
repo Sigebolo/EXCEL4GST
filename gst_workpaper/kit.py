@@ -117,16 +117,26 @@ def try_build_xlsm(xlsx: Path, xlsm: Path) -> Optional[Path]:
     except Exception:
         return None
     finally:  # pragma: no cover - Windows only
+        # Release every COM proxy while Excel is still alive. A proxy that is
+        # garbage-collected after Quit makes a call into a dead server
+        # (RPC_E_DISCONNECTED, 0x80010108), which faulthandler reports as a
+        # "Windows fatal exception" in the middle of an unrelated test.
+        import gc
+
         if workbook is not None:
             try:
                 workbook.Close(SaveChanges=False)
             except Exception:
                 pass
+        workbook = None
+        gc.collect()
         if excel is not None:
             try:
                 excel.Quit()
             except Exception:
                 pass
+        excel = None
+        gc.collect()
 
 
 def _write_kit(archive: Path, xlsx: Path) -> None:
