@@ -128,14 +128,53 @@ Public Sub RefreshStatus()
     On Error GoTo 0
 End Sub
 
-Public Sub ReportError(ByVal step As String, ByVal message As String)
+Public Sub ReportError(ByVal step As String, ByVal message As String, _
+                       Optional ByVal auditDetail As String = "")
+    Dim shown As String
+    Dim logged As String
+
     SayDone
-    AuditLog "ERROR " & step, message
-    MsgBox "The workbook stopped at: " & step & vbCrLf & vbCrLf & _
-           message & vbCrLf & vbCrLf & _
-           "Nothing was posted and the bank data is unchanged. Fix the message, then run the step again.", _
+    shown = PlainMessage(message)
+    If Len(auditDetail) > 0 Then
+        logged = auditDetail
+    Else
+        logged = message
+    End If
+    AuditLog "ERROR " & step, logged
+    MsgBox "The workbook stopped at: " & step & "." & vbCrLf & _
+           shown & vbCrLf & vbCrLf & _
+           "Nothing was posted and the bank data is unchanged." & vbCrLf & vbCrLf & _
+           "Fix the problem above, then run the step again.", _
            vbExclamation, "GST workpaper"
 End Sub
+
+' Keep internal routine names out of the popup. The audit log still gets the
+' full text, so a reviewer can trace exactly which helper failed.
+Private Function PlainMessage(ByVal message As String) As String
+    Dim text As String
+
+    text = message
+    text = StripPrefix(text, "ApplyMappingList: ")
+    text = StripPrefix(text, "RequireTbl: ")
+    text = StripPrefix(text, "RequireCol: ")
+    text = StripPrefix(text, "modGSTW_Table: ")
+    text = StripPrefix(text, "modGSTW_Import: ")
+    text = StripPrefix(text, "modGSTW_LLM: ")
+    text = StripPrefix(text, "modGSTW_Table ")
+    text = StripPrefix(text, "modGSTW_Import ")
+    text = StripPrefix(text, "modGSTW_LLM ")
+    PlainMessage = text
+End Function
+
+Private Function StripPrefix(ByVal text As String, ByVal prefix As String) As String
+    If Len(text) >= Len(prefix) Then
+        If StrComp(Left$(text, Len(prefix)), prefix, vbTextCompare) = 0 Then
+            StripPrefix = Mid$(text, Len(prefix) + 1)
+            Exit Function
+        End If
+    End If
+    StripPrefix = text
+End Function
 
 Public Function Confirm(ByVal message As String, Optional ByVal title As String = "GST workpaper") As Boolean
     Confirm = (MsgBox(message, vbQuestion + vbYesNo, title) = vbYes)

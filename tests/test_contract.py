@@ -874,6 +874,57 @@ def test_finish_twice_leaves_memory_and_audit_unchanged():
         apply.index('Err.Raise vbObjectError + 7001, "ApplyMappingList", failMessage')
 
 
+def _vba_logical_lines(source):
+    """Join VBA line continuations so one call is one line to scan."""
+    flat = re.sub(r"[ \t]_[ \t]*\r?\n[ \t]*", " ", source)
+    return flat.splitlines()
+
+
+def test_report_error_has_three_part_user_text():
+    ui = (kit.VBA_DIR / "modGSTW_UI.bas").read_text(encoding="utf-8")
+    report = _vba_proc(ui, "Public Sub ReportError(", "\nEnd Sub")
+
+    # What happened / what it means / what to do next, in that order.
+    assert "The workbook stopped at: " in report
+    assert "Nothing was posted and the bank data is unchanged." in report
+    assert "Fix the problem above, then run the step again." in report
+    assert report.index("The workbook stopped at: ") < \
+        report.index("Nothing was posted")
+    assert report.index("Nothing was posted") < \
+        report.index("Fix the problem above")
+    assert report.count("vbCrLf & vbCrLf") >= 2
+
+
+def test_user_visible_vba_text_never_names_internal_helpers():
+    forbidden = ("ApplyMappingList:", "RequireTbl:", "RequireCol:", "modGSTW_")
+    for path in sorted(kit.VBA_DIR.glob("*.bas")):
+        for line in _vba_logical_lines(path.read_text(encoding="utf-8")):
+            if not re.search(r"\b(MsgBox|ShowSummary|ReportError)\b", line):
+                continue
+            for token in forbidden:
+                assert token not in line, (
+                    f"{path.name}: user-visible text leaks {token!r}: {line.strip()}"
+                )
+
+
+def test_finish_error_popup_is_plain_but_audit_keeps_the_source():
+    text = (kit.VBA_DIR / "modGSTW_History.bas").read_text(encoding="utf-8")
+    apply = _vba_proc(text, "Private Function ApplyMappingList()", "\nEnd Function")
+    assert 'failMessage = "ApplyMappingList: "' not in apply
+    finish = _vba_proc(text, "Public Sub FinishHistory(", "\nEnd Sub")
+    assert "Err.Source" in finish
+
+    ui = (kit.VBA_DIR / "modGSTW_UI.bas").read_text(encoding="utf-8")
+    report = _vba_proc(ui, "Public Sub ReportError(", "\nEnd Sub")
+    assert "shown = PlainMessage(message)" in report
+    assert 'AuditLog "ERROR " & step, logged' in report
+
+
+def test_user_error_text_no_longer_says_fix_the_message():
+    for path in sorted(kit.VBA_DIR.glob("*.bas")):
+        assert "Fix the message" not in path.read_text(encoding="utf-8")
+
+
 def test_guide_starts_with_the_old_workpapers_note(workbook):
     guide = workbook[builder.GUIDE]
     values = [guide.cell(row=r, column=2).value for r in range(1, 12)]

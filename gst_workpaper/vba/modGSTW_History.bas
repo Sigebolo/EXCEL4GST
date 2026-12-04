@@ -171,7 +171,14 @@ Public Sub FinishHistory()
     Exit Sub
 
 Fail:
-    ReportError "Finish the old workpapers", Err.Description
+    ' The popup gets plain words; the audit row keeps the source that failed
+    ' so a reviewer can still trace it.
+    If Len(Err.Source) > 0 Then
+        ReportError "Finish the old workpapers", Err.Description, _
+                    Err.Source & ": " & Err.Description
+    Else
+        ReportError "Finish the old workpapers", Err.Description
+    End If
 End Sub
 
 ' One pass over the History rows: learn every Ready row, and collect the
@@ -1179,8 +1186,9 @@ Private Function ApplyMappingList() As Long
 
 Fail:
     ' A mapping error must stop Finish, never look like "all mapped": keep
-    ' the message, restore the world, then hand the error to the caller.
-    failMessage = "ApplyMappingList: " & Err.Description
+    ' the plain message, restore the world, then hand the error to the caller.
+    ' The internal source stays on Err.Raise so the audit row can record it.
+    failMessage = Err.Description
     Err.Clear
 
 Done:
