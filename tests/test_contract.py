@@ -5,8 +5,11 @@ VBA depends on: sheets, tables, named cells, table-driven formulas, and a kit
 that never ships an API key. Any drift here breaks the macros, not just a test.
 """
 
+import csv
+import importlib.util
 import re
 import zipfile
+from pathlib import Path
 
 import pytest
 from openpyxl import load_workbook
@@ -459,3 +462,52 @@ def test_coding_code_column_is_text_with_a_chart_dropdown(workbook):
     assert dv.allow_blank is True
     assert dv.showErrorMessage is False
     assert str(dv.sqref) == f"E{header_row + 1}:E5000"
+
+
+# --- V2: identical bank lines are kept, a re-import is still refused --------
+
+def test_bank_import_counts_identical_lines_within_the_file():
+    source = (kit.VBA_DIR / "modGSTW_Import.bas").read_text(encoding="utf-8")
+
+    # A dictionary counts how often each base fingerprint has appeared so far.
+    assert 'Set occurrences = CreateObject("Scripting.Dictionary")' in source
+    assert "occurrences.Exists(base)" in source
+    assert "occurrences(base) = occurrence" in source
+
+    # The stored fingerprint carries the occurrence: base & "#" & occurrence.
+    assert 'fingerprint = base & "#" & CStr(occurrence)' in source
+    assert "base = FingerprintOf(parsedDate, memo, amount, balance)" in source
+
+    # Rows written before the suffix existed are read as occurrence 1, so an
+    # old file that is re-imported still adds no rows.
+    assert 'If InStr(fp, "#") = 0 Then fp = fp & "#1"' in source
+
+
+def _demo_bank_rows(tmp_path):
+    script = Path(__file__).resolve().parents[1] / "scripts" / "make_demo_data.py"
+    spec = importlib.util.spec_from_file_location("make_demo_data", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    path = tmp_path / "sample-bank-2025q2.csv"
+    module.write_bank(path)
+    with path.open(newline="", encoding="utf-8") as handle:
+        return list(csv.DictReader(handle))
+
+
+def test_demo_bank_keeps_two_identical_coffees_on_eight_april(tmp_path):
+    coffees = [
+        row for row in _demo_bank_rows(tmp_path)
+        if row["Date"] == "08/04/2025"
+        and row["Description"] == "COFFEE CULTURE PONSONBY"
+    ]
+    assert len(coffees) == 2
+
+    # V2.1's "identical line": same date, memo and amount.
+    assert {
+        (row["Date"], row["Description"], row["Amount"]) for row in coffees
+    } == {("08/04/2025", "COFFEE CULTURE PONSONBY", "-4.50")}
+
+    # This export carries a balance column, so the running balance differs and
+    # the old fingerprint did not actually collapse these two. The occurrence
+    # counter is what protects the no-balance export where both balances are 0.
+    assert len({row["Balance"] for row in coffees}) == 2
