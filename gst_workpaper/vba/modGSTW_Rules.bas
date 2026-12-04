@@ -48,7 +48,9 @@ Public Function AutoCode() As String
 
     For i = 1 To DataRows(coding)
         If Len(CellText(coding, i, "Tx ID")) > 0 Then
-            If CellText(coding, i, "Status") = "Uncoded" Or Len(CellText(coding, i, "Code")) = 0 Then
+            If UCase$(CellText(coding, i, "Method")) <> "MANUAL" And _
+               Len(CellText(coding, i, "Reviewed By")) = 0 And _
+               (CellText(coding, i, "Status") = "Uncoded" Or Len(CellText(coding, i, "Code")) = 0) Then
                 memo = CellText(coding, i, "Memo")
                 amount = CellNum(coding, i, "Amount")
                 signature = MemoSignature(memo)
@@ -82,7 +84,7 @@ Public Function AutoCode() As String
                 If Len(suggestion) > 0 Then
                     status = "Coded"
                     If confidence < CfgNum("Cfg_MinConfidence") Then status = "Review"
-                    SetCell coding, i, "Code", suggestion
+                    SetCodeText coding, i, suggestion
                     SetCell coding, i, "Method", method
                     SetCell coding, i, "Confidence", confidence
                     SetCell coding, i, "Reason", reason

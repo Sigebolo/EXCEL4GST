@@ -73,7 +73,9 @@ Public Function CodeWithLLM() As String
     ReDim pending(1 To DataRows(coding) + 1)
     For i = 1 To DataRows(coding)
         If Len(CellText(coding, i, "Tx ID")) > 0 Then
-            If Len(CellText(coding, i, "Code")) = 0 Then
+            If Len(CellText(coding, i, "Code")) = 0 And _
+               UCase$(CellText(coding, i, "Method")) <> "MANUAL" And _
+               Len(CellText(coding, i, "Reviewed By")) = 0 Then
                 pendingCount = pendingCount + 1
                 pending(pendingCount) = i
             End If
@@ -143,7 +145,7 @@ Public Function CodeWithLLM() As String
                 If rowIndex > 0 Then
                     If Len(codes(a)) > 0 Then
                         If CodeExists(coa, codes(a)) Then
-                            SetCell coding, rowIndex, "Code", codes(a)
+                            SetCodeText coding, rowIndex, codes(a)
                             SetCell coding, rowIndex, "Method", "LLM"
                             SetCell coding, rowIndex, "Confidence", confidences(a)
                             SetCell coding, rowIndex, "Reason", Left$(reasons(a), MAX_REASON_CHARS)

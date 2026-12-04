@@ -491,6 +491,18 @@ def _coding_sheet(wb: Workbook) -> None:
         elif name == "Confidence":
             cell.number_format = "0.00"
     _add_table(ws, T_CODING, f"A{header_row}:Q{header_row + 1}", style="TableStyleMedium2")
+    code_col = CODING_COLS.index("Code") + 1
+    code_letter = get_column_letter(code_col)
+    for row in range(r, 5001):
+        ws.cell(row=row, column=code_col).number_format = "@"
+    code_dv = DataValidation(
+        type="list",
+        formula1='INDIRECT("tblCOA[Code]")',
+        allow_blank=True,
+        showErrorMessage=False,
+    )
+    ws.add_data_validation(code_dv)
+    code_dv.add(f"{code_letter}{r}:{code_letter}5000")
     ws.freeze_panes = f"E{header_row + 1}"
     ws.column_dimensions["D"].width = 14
 
