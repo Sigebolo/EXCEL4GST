@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 from openpyxl import Workbook
+from openpyxl.formatting.rule import CellIsRule, FormulaRule
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.workbook.defined_name import DefinedName
@@ -33,19 +34,22 @@ RETURN = "GST101"
 WORKPAPER = "Workpaper"
 CHECKS = "Checks"
 MEMORY = "Memory"
+HISTORY = "History"
 LLMLOG = "LLMLog"
 AUDIT = "Audit"
 GUIDE = "Guide"
 
-SHEETS = (HOME, SETUP, COA, BANK, CODING, RETURN, WORKPAPER, CHECKS, MEMORY, LLMLOG, AUDIT, GUIDE)
+SHEETS = (HOME, SETUP, COA, BANK, CODING, RETURN, WORKPAPER, CHECKS, MEMORY, HISTORY, LLMLOG, AUDIT, GUIDE)
 
 # --- Table names and columns (VBA looks columns up by these exact headers) ---
 T_COA = "tblCOA"
 T_TX = "tblTx"
 T_CODING = "tblCoding"
 T_MEMORY = "tblMemory"
+T_HISTORY = "tblHistory"
+T_HEADERMAP = "tblHeaderMap"
 
-COA_COLS = ("Code", "Account", "Type", "GST Treatment", "Keywords", "Active", "Notes")
+COA_COLS = ("Code", "Account", "Type", "GST Treatment", "Keywords", "Active", "Notes", "Judgement")
 TX_COLS = ("ID", "Date", "Memo", "Amount", "Balance", "Source", "Fingerprint", "Imported")
 CODING_COLS = (
     "Tx ID", "Date", "Memo", "Amount", "Code", "Account", "Type",
@@ -55,6 +59,16 @@ CODING_COLS = (
 MEMORY_COLS = (
     "Key", "Amount", "Code", "Uses", "Trust", "Source", "Last Seen", "Workpaper", "Sample",
 )
+HEADERMAP_COLS = ("Heading", "Rows", "Samples", "Code", "Status", "New Type", "New GST")
+HISTORY_COLS = (
+    "File", "Sheet", "Row", "Layout", "Payee", "Heading", "Code", "Status", "Reason",
+)
+
+HEADER_MAP_CODES = "HeaderMapCodeList"
+# Formula alias for the GST101 boxes: "Box8" is also the cell address BOX8.
+BOX_ALIAS = "GST101_Box"
+HEADER_MAP_HELPER_COL = 26  # column Z, the plain-code helper kept for older workbooks
+HEADER_MAP_LABEL_COL = 27  # column AA, the labelled helper the dropdown actually reads
 
 GST_TREATMENTS = ("Standard", "Standard 50%", "Zero", "Exempt", "None")
 ACCOUNT_TYPES = ("Income", "Expense", "Asset", "Liability", "Equity")
@@ -162,7 +176,8 @@ DEFAULT_COA = (
     ("340", "Computer & software", "Expense", "Standard", "microsoft;software;subscription;adobe;saas"),
     ("350", "Consulting & subcontractors", "Expense", "Standard", "consultant;contractor;subcontract"),
     ("360", "Entertainment", "Expense", "Standard 50%", "restaurant;cafe;coffee;lunch;hospitality"),
-    ("370", "Insurance", "Expense", "Exempt", "insurance;premium;policy"),
+    ("370", "Insurance", "Expense", "Standard", "insurance;premium;policy"),
+    ("375", "Life insurance", "Expense", "Exempt", "life insurance;life cover;aia life"),
     ("380", "Interest & finance", "Expense", "Exempt", "interest;finance;loan;hire purchase"),
     ("390", "Motor vehicle", "Expense", "Standard", "fuel;petrol;diesel;z energy;mobil;gull;bp;caltex;parking;rego;wof"),
     ("400", "Office & stationery", "Expense", "Standard", "office;stationery;warehouse stationery;mitre 10;bunnings"),
@@ -182,6 +197,10 @@ DEFAULT_COA = (
     ("3000", "Share capital", "Equity", "None", "share capital;capital introduced"),
     ("3100", "Retained earnings", "Equity", "None", "retained earnings;opening balance"),
 )
+
+# Accounts where a keyword hit still needs the accountant's call (business or
+# private?). Keyed by code so the default tuples stay the same width.
+COA_JUDGEMENT = {"360", "370", "375", "390", "480"}
 
 
 def _setup_sheet(wb: Workbook) -> None:
@@ -261,6 +280,9 @@ def _setup_sheet(wb: Workbook) -> None:
     row = field(row, "Memory file", "GST_Memory.csv", "Cfg_MemoryPath", None,
                 "Where learned codes live. A bare file name sits beside the workbook; a full path lets "
                 "every job for this client share one memory.")
+    row = field(row, "Header map file", "GST_HeaderMap.csv", "Cfg_HeaderMapPath", None,
+                "Where old-workpaper headings are remembered. A bare file name sits beside the workbook; "
+                "the same folder rule as the memory file keeps a client's map shared across jobs.")
     learn_auto_row = row
     row = field(row, "Learn automatically", "Y", "Cfg_LearnAuto", None,
                 "Y adds reviewed, hand-typed and accepted LLM codes to the memory file on every build. "
@@ -312,7 +334,7 @@ def _home_sheet(wb: Workbook) -> None:
         ("KPI_Coded", "Coded", '=COUNTIFS(tblCoding[Status],"Coded",tblCoding[Tx ID],"<>")'),
         ("KPI_Review", "Needs review", '=COUNTIFS(tblCoding[Status],"Review",tblCoding[Tx ID],"<>")'),
         ("KPI_Uncoded", "Uncoded", '=COUNTIFS(tblCoding[Status],"Uncoded",tblCoding[Tx ID],"<>")'),
-        ("KPI_Box15", "Box 15 - GST to pay", "=Box15"),
+        ("KPI_Box15", "Box 15 - GST to pay", "=GST101_Box15"),
         ("KPI_ChecksFailed", "Checks failing", '=COUNTIF(tblChecks[Result],"FAIL")'),
         ("KPI_UncodedValue", "Uncoded value", '=SUMIFS(tblCoding[Amount],tblCoding[Code],"",tblCoding[Tx ID],"<>")'),
     )
@@ -334,18 +356,42 @@ def _home_sheet(wb: Workbook) -> None:
     ws.row_dimensions[6].height = 30
     ws.row_dimensions[7].height = 34
 
+    # A card that needs a person turns amber or red, so the eye goes there first.
+    for name, colour in (("KPI_Review", "FEF3C7"), ("KPI_Uncoded", "FEE2E2"),
+                         ("KPI_ChecksFailed", "FEE2E2")):
+        index = [c[0] for c in cards].index(name)
+        ref = f"{get_column_letter(2 + index)}7"
+        ws.conditional_formatting.add(ref, CellIsRule(
+            operator="greaterThan", formula=["0"], fill=PatternFill("solid", fgColor=colour)))
+
+    # One line that always says what to do next, worked out from the cards.
+    ws["B8"] = "Next step"
+    ws["B8"].font = Font(name="Calibri", size=10, bold=True, color=SLATE)
+    ws["C8"] = ('=IF(OR(Cfg_PeriodStart="",Cfg_GSTNumber=""),'
+                '"Fill in the green cells on the Setup sheet (GST number and period).",'
+                'IF(KPI_Imported=0,"Press 1 Import bank file.",'
+                'IF(KPI_Uncoded>0,KPI_Uncoded&" line(s) have no code: press 3 to code them with the AI, '
+                'or type codes on the Coding sheet.",'
+                'IF(KPI_Review>0,"Check the "&KPI_Review&" amber Review line(s) on the Coding sheet, '
+                'then press 4 Build workpaper and checks.",'
+                'IF(KPI_ChecksFailed>0,"Open the Checks sheet: "&KPI_ChecksFailed&" check(s) are red.",'
+                '"All checks pass. Read GST101, then clear the API key before you send the file.")))))')
+    ws["C8"].font = Font(name="Calibri", size=12, bold=True, color=ACCENT)
+    ws.merge_cells("C8:H8")
+    ws.row_dimensions[8].height = 24
+
     ws["B10"] = "Run"
     ws["B10"].font = Font(name="Calibri", size=11, bold=True, color=ACCENT)
-    ws["B11"] = ("Buttons are added by the workbook macros the first time the file opens. "
-                 "Each button is one step; Run all does 1-4 in order.")
-    ws["B11"].font = NOTE_FONT
+    ws["B11"] = ("No buttons below? Click Enable Content on the yellow bar at the top of Excel, then close "
+                 "and reopen this file. Each button is one step; Run steps 2-4 does steps 2 to 4 in order.")
+    ws["B11"].font = Font(name="Calibri", size=10, italic=True, color="92400E")
     ws.merge_cells("B11:H11")
 
-    ws["B30"] = "The only setting to maintain is the LLM API key"
-    ws["B30"].font = Font(name="Calibri", size=12, bold=True, color=ACCENT)
+    ws["B33"] = "Before the first job: fill the green cells on Setup"
+    ws["B33"].font = Font(name="Calibri", size=12, bold=True, color=ACCENT)
     lines = (
-        "Setup holds the client, the period and the key. The key is the one thing you look after;",
-        "the macros, the GST boxes and the workpaper look after themselves.",
+        "Setup holds the client, GST number, period, opening bank balance and the AI key.",
+        "After that the macros, the GST boxes and the workpaper look after themselves.",
         "",
         "1. Import bank file - reads the CSV, refuses duplicates, then codes with the rules and",
         "   rebuilds the workpaper in the same click. No second button to remember.",
@@ -356,7 +402,7 @@ def _home_sheet(wb: Workbook) -> None:
         "",
         "Cells with a green fill are inputs. Everything else is calculated or written by the macros.",
     )
-    for offset, line in enumerate(lines, start=31):
+    for offset, line in enumerate(lines, start=34):
         cell = ws.cell(row=offset, column=2, value=line)
         cell.font = BODY_FONT if line[:1].isdigit() else NOTE_FONT
     ws.sheet_view.zoomScale = 110
@@ -372,11 +418,12 @@ def _coa_sheet(wb: Workbook) -> int:
     header_row = 3
     _header_row(ws, header_row, COA_COLS, width={
         "Code": 10, "Account": 34, "Type": 12, "GST Treatment": 16,
-        "Keywords": 58, "Active": 8, "Notes": 30,
+        "Keywords": 58, "Active": 8, "Notes": 30, "Judgement": 11,
     })
     for offset, (code, account, kind, treatment, keywords) in enumerate(DEFAULT_COA):
         r = header_row + 1 + offset
-        values = (code, account, kind, treatment, keywords, "Y", "")
+        values = (code, account, kind, treatment, keywords, "Y", "",
+                  "Y" if code in COA_JUDGEMENT else "")
         for c, value in enumerate(values, start=1):
             cell = ws.cell(row=r, column=c, value=value)
             cell.font = BODY_FONT
@@ -386,21 +433,24 @@ def _coa_sheet(wb: Workbook) -> int:
             if c == 5:
                 cell.alignment = Alignment(vertical="center", wrap_text=False)
     last = header_row + len(DEFAULT_COA)
-    _add_table(ws, T_COA, f"A{header_row}:G{last}", style="TableStyleMedium7")
+    _add_table(ws, T_COA, f"A{header_row}:H{last}", style="TableStyleMedium7")
     ws.freeze_panes = f"A{header_row + 1}"
 
     type_dv = DataValidation(type="list", formula1='"' + ",".join(ACCOUNT_TYPES) + '"', allow_blank=True)
     treatment_dv = DataValidation(type="list", formula1='"' + ",".join(GST_TREATMENTS) + '"', allow_blank=True)
+    judgement_dv = DataValidation(type="list", formula1='"Y"', allow_blank=True)
     ws.add_data_validation(type_dv)
     ws.add_data_validation(treatment_dv)
+    ws.add_data_validation(judgement_dv)
     type_dv.add(f"C{header_row + 1}:C{header_row + 500}")
     treatment_dv.add(f"D{header_row + 1}:D{header_row + 500}")
+    judgement_dv.add(f"H{header_row + 1}:H{header_row + 500}")
 
     ws["A2"] = ("Type drives the GST101 boxes. GST Treatment drives GST: Standard is 15/115, "
                 "Standard 50% claims half (entertainment), Zero keeps the sale in Box 5/6 with no GST, "
                 "Exempt and None pay no GST and stay out of Box 5.")
     ws["A2"].font = NOTE_FONT
-    ws.merge_cells("A2:G2")
+    ws.merge_cells("A2:H2")
     _defined_name(wb, "COA_FirstDataRow", f"'{COA}'!$A${header_row + 1}")
     return last
 
@@ -491,6 +541,35 @@ def _coding_sheet(wb: Workbook) -> None:
         elif name == "Confidence":
             cell.number_format = "0.00"
     _add_table(ws, T_CODING, f"A{header_row}:Q{header_row + 1}", style="TableStyleMedium2")
+    code_col = CODING_COLS.index("Code") + 1
+    code_letter = get_column_letter(code_col)
+    for row in range(r, 5001):
+        ws.cell(row=row, column=code_col).number_format = "@"
+    # A warning, not a stop: the accountant may still type a code the chart
+    # does not have yet, but is told so at once instead of finding a blank
+    # Account later.
+    code_dv = DataValidation(
+        type="list",
+        formula1='INDIRECT("tblCOA[Code]")',
+        allow_blank=True,
+        showErrorMessage=True,
+        errorStyle="warning",
+        errorTitle="Code not in the chart",
+        error="This code is not in the chart of accounts, so the row will not reach the return. "
+              "Pick a code from the list, or add the account on the COA sheet first.",
+    )
+    ws.add_data_validation(code_dv)
+    code_dv.add(f"{code_letter}{r}:{code_letter}5000")
+
+    # Status colours: rows that need a person stand out without a filter.
+    status_letter = get_column_letter(CODING_COLS.index("Status") + 1)
+    status_range = f"{status_letter}{r}:{status_letter}5000"
+    ws.conditional_formatting.add(status_range, CellIsRule(
+        operator="equal", formula=['"Uncoded"'], fill=PatternFill("solid", fgColor="FEE2E2"),
+        font=Font(color="991B1B", bold=True)))
+    ws.conditional_formatting.add(status_range, CellIsRule(
+        operator="equal", formula=['"Review"'], fill=PatternFill("solid", fgColor="FEF3C7"),
+        font=Font(color="92400E", bold=True)))
     ws.freeze_panes = f"E{header_row + 1}"
     ws.column_dimensions["D"].width = 14
 
@@ -522,14 +601,14 @@ def _return_sheet(wb: Workbook) -> None:
         (8, "GST on sales", "=SUMIFS(tblCoding[GST],tblCoding[Type],\"Income\")",
          "15/115 of standard-rated income, half of it for Standard 50% accounts."),
         (9, "Debit adjustments", 0, "Manual: credit notes, bad debts recovered, adjustments."),
-        (10, "GST collected", "=Box8+Box9", "Box 8 plus Box 9."),
+        (10, "GST collected", "=GST101_Box8+GST101_Box9", "Box 8 plus Box 9."),
         (11, "Total purchases and expenses", "=-SUMIFS(tblCoding[Amount],tblCoding[Type],\"Expense\",tblCoding[Taxable],\"Yes\")-SUMIFS(tblCoding[Amount],tblCoding[Type],\"Asset\",tblCoding[Taxable],\"Yes\")",
          "Taxable purchases and expenses including GST (Box 13 reconciles to this)."),
         (12, "GST on purchases", "=-SUMIFS(tblCoding[GST],tblCoding[Type],\"Expense\")-SUMIFS(tblCoding[GST],tblCoding[Type],\"Asset\")",
          "Input GST on coded purchases, expenses and taxable assets."),
         (13, "Credit adjustments", 0, "Manual: credit notes received, adjustments."),
-        (14, "Total GST credit", "=Box12+Box13", "Box 12 plus Box 13."),
-        (15, "GST to pay (or refund)", "=Box10-Box14", "Positive pays IRD; negative is a refund."),
+        (14, "Total GST credit", "=GST101_Box12+GST101_Box13", "Box 12 plus Box 13."),
+        (15, "GST to pay (or refund)", "=GST101_Box10-GST101_Box14", "Positive pays IRD; negative is a refund."),
     )
     for offset, (box, description, value, source) in enumerate(rows):
         r = header_row + 1 + offset
@@ -547,6 +626,7 @@ def _return_sheet(wb: Workbook) -> None:
         if box == 15:
             ws.cell(row=r, column=3).font = Font(name="Calibri", size=12, bold=True, color=ACCENT)
         _defined_name(wb, f"Box{box}", f"'{RETURN}'!$C${r}")
+        _defined_name(wb, f"{BOX_ALIAS}{box}", f"'{RETURN}'!$C${r}")
 
     note_row = header_row + len(rows) + 2
     ws.cell(row=note_row, column=1, value="Supporting figures").font = Font(name="Calibri", size=11, bold=True, color=ACCENT)
@@ -555,7 +635,7 @@ def _return_sheet(wb: Workbook) -> None:
         ("Expense total", "=SUMIFS(tblCoding[Amount],tblCoding[Type],\"Expense\")"),
         ("Transactions in period", '=COUNTIFS(tblCoding[Tx ID],"<>")'),
         ("Uncoded rows", '=COUNTIFS(tblCoding[Tx ID],"<>",tblCoding[Status],"Uncoded")'),
-        ("Net GST position", "=Box15"),
+        ("Net GST position", "=GST101_Box15"),
     )
     for offset, (label, formula) in enumerate(support, start=1):
         r = note_row + offset
@@ -617,7 +697,9 @@ def _checks_sheet(wb: Workbook) -> str:
 
     checks = (
         ("Every bank row has been coded",
-         '=IF(COUNTIFS(tblCoding[Tx ID],"<>",tblCoding[Status],"Uncoded")=0,"PASS","FAIL")',
+         # A row whose code was cleared by hand keeps Status "Coded" but falls out
+         # of every box, so a blank Code fails this check too.
+         '=IF(COUNTIFS(tblCoding[Tx ID],"<>",tblCoding[Status],"Uncoded")+COUNTIFS(tblCoding[Tx ID],"<>",tblCoding[Status],"<>Excluded",tblCoding[Code],"")=0,"PASS","FAIL")',
          "Blocking", "No transaction is missing from the return."),
         ("No duplicate bank rows",
          '=IF(SUMPRODUCT((tblTx[Fingerprint]<>"")*(COUNTIF(tblTx[Fingerprint],tblTx[Fingerprint])>1))=0,"PASS","FAIL")',
@@ -627,12 +709,12 @@ def _checks_sheet(wb: Workbook) -> str:
          "Blocking", "Every banked dollar reached the workpaper once."),
         ("Every code exists in the chart",
          '=IF(COUNTIFS(tblCoding[Tx ID],"<>",tblCoding[Code],"<>",tblCoding[Account],"")=0,"PASS","FAIL")',
-         "Blocking", "No code that VLOOKUP cannot resolve."),
+         "Blocking", "Every code typed on Coding is an account in the chart."),
         ("Every coded row has a GST treatment",
          '=IF(COUNTIFS(tblCoding[Tx ID],"<>",tblCoding[Code],"<>",tblCoding[GST Treatment],"")=0,"PASS","FAIL")',
          "Blocking", "GST is known for every coded row."),
         ("Box 15 = Box 10 - Box 14",
-         '=IF(ABS(Box15-(Box10-Box14))<0.005,"PASS","FAIL")',
+         '=IF(ABS(GST101_Box15-(GST101_Box10-GST101_Box14))<0.005,"PASS","FAIL")',
          "Blocking", "The return lines add up."),
         ("GST number and period are set",
          '=IF(AND(Cfg_GSTNumber<>"",Cfg_PeriodStart<>"",Cfg_PeriodEnd<>""),"PASS","FAIL")',
@@ -649,7 +731,7 @@ def _checks_sheet(wb: Workbook) -> str:
          "Warning", "The accountant has looked at every low-confidence row."),
         ("API key is set when rows still need coding",
          '=IF(OR(COUNTIFS(tblCoding[Status],"Uncoded",tblCoding[Tx ID],"<>")=0,Cfg_LLMKey<>""),"PASS","FAIL")',
-         "Warning", "The LLM step can run if you ask it to."),
+         "Warning", "The AI coding step can run if you ask it to."),
     )
     for offset, (name, formula, severity, proof) in enumerate(checks):
         r = header_row + 1 + offset
@@ -663,6 +745,19 @@ def _checks_sheet(wb: Workbook) -> str:
         ws.cell(row=r, column=4).alignment = Alignment(wrap_text=True, vertical="center")
     last = header_row + len(checks)
     _add_table(ws, "tblChecks", f"A{header_row}:D{last}", style="TableStyleMedium2")
+    first = header_row + 1
+    result_range = f"B{first}:B{last}"
+    ws.conditional_formatting.add(result_range, CellIsRule(
+        operator="equal", formula=['"PASS"'], fill=PatternFill("solid", fgColor="DCFCE7"),
+        font=Font(color="166534", bold=True)))
+    # A failing warning is amber; a failing blocking check is red.
+    ws.conditional_formatting.add(result_range, FormulaRule(
+        formula=[f'AND(B{first}="FAIL",C{first}="Warning")'],
+        fill=PatternFill("solid", fgColor="FEF3C7"), font=Font(color="92400E", bold=True),
+        stopIfTrue=True))
+    ws.conditional_formatting.add(result_range, CellIsRule(
+        operator="equal", formula=['"FAIL"'], fill=PatternFill("solid", fgColor="FEE2E2"),
+        font=Font(color="991B1B", bold=True)))
     ws.freeze_panes = f"A{header_row + 1}"
     return f"A{header_row}:D{last}"
 
@@ -691,8 +786,142 @@ def _memory_sheet(wb: Workbook) -> None:
         ws.cell(row=header_row + 1, column=c).fill = PAPER_FILL
     ws.cell(row=header_row + 1, column=2).number_format = MONEY
     _add_table(ws, T_MEMORY, f"A{header_row}:I{header_row + 1}", style="TableStyleLight9")
+    code_col = MEMORY_COLS.index("Code") + 1
+    for row in range(header_row + 1, header_row + 5001):
+        ws.cell(row=row, column=code_col).number_format = "@"
     ws.freeze_panes = f"A{header_row + 1}"
 
+
+def _history_sheet(wb: Workbook) -> None:
+    ws = wb.create_sheet(HISTORY)
+    ws.sheet_properties.tabColor = "B45309"
+    ws.sheet_view.showGridLines = False
+    ws["A1"] = "History"
+    ws["A1"].font = TITLE_FONT
+    ws["A2"] = ("Old workpapers read by Eat old workpapers. The layout shown here can be changed, "
+                "then Scan again re-reads the same files. Each unmapped heading is asked once per client "
+                "and saved in the header map file on Setup. Finish writes the learned codes to Memory.")
+    ws["A2"].font = NOTE_FONT
+    ws["A2"].alignment = Alignment(wrap_text=True, vertical="center")
+    ws.merge_cells("A2:I2")
+    ws.row_dimensions[2].height = 40
+
+    # Buttons are drawn by modGSTW_UI on rows 4 and 6, above both tables.
+    header_row = 8
+    _header_row(ws, header_row, HISTORY_COLS, width={
+        "File": 30, "Sheet": 18, "Row": 7, "Layout": 12, "Payee": 38,
+        "Heading": 28, "Code": 9, "Status": 16, "Reason": 58,
+    })
+    for c in range(1, len(HISTORY_COLS) + 1):
+        ws.cell(row=header_row + 1, column=c).fill = PAPER_FILL
+    _add_table(ws, T_HISTORY, f"A{header_row}:I{header_row + 1}", style="TableStyleLight9")
+    history_code_col = HISTORY_COLS.index("Code") + 1
+    for row in range(header_row + 1, header_row + 5001):
+        ws.cell(row=row, column=history_code_col).number_format = "@"
+
+    layout_dv = DataValidation(
+        type="list", formula1='"Vertical,Horizontal,Skip"', allow_blank=True
+    )
+    ws.add_data_validation(layout_dv)
+    layout_dv.add(f"D{header_row + 1}:D{header_row + 1000}")
+
+    # The mapping list sits to the right so either table can grow on its own.
+    map_start = 11  # K
+    _header_row(ws, header_row, HEADERMAP_COLS, start_col=map_start, width={
+        "Heading": 30, "Rows": 8, "Samples": 46, "Code": 12, "Status": 18,
+        "New Type": 12, "New GST": 14,
+    })
+    for c in range(map_start, map_start + len(HEADERMAP_COLS)):
+        ws.cell(row=header_row + 1, column=c).fill = PAPER_FILL
+    map_end = get_column_letter(map_start + len(HEADERMAP_COLS) - 1)
+    _add_table(ws, T_HEADERMAP, f"K{header_row}:{map_end}{header_row + 1}", style="TableStyleLight9")
+    ws.freeze_panes = f"A{header_row + 1}"
+
+    # A list validation cannot mix a table reference with the literal IGNORE,
+    # so the dropdown reads the labelled helper range instead. Column AA is the
+    # list the dropdown uses; column Z stays a plain-code list for old files.
+    code_row = HEADERMAP_COLS.index("Code")
+    code_col = get_column_letter(map_start + code_row)
+    code_dv = DataValidation(
+        type="list", formula1=HEADER_MAP_CODES, allow_blank=True, showErrorMessage=False
+    )
+    ws.add_data_validation(code_dv)
+    code_dv.add(f"{code_col}{header_row + 1}:{code_col}{header_row + 1000}")
+    for r in range(header_row + 1, header_row + 501):
+        cell = ws.cell(row=r, column=map_start + code_row)
+        cell.fill = ACCENT_FILL
+        cell.number_format = "@"
+
+    type_row = HEADERMAP_COLS.index("New Type")
+    type_col = get_column_letter(map_start + type_row)
+    type_dv = DataValidation(
+        type="list", formula1='"' + ",".join(ACCOUNT_TYPES) + '"', allow_blank=True,
+        showErrorMessage=False,
+    )
+    ws.add_data_validation(type_dv)
+    type_dv.add(f"{type_col}{header_row + 1}:{type_col}{header_row + 1000}")
+
+    gst_row = HEADERMAP_COLS.index("New GST")
+    gst_col = get_column_letter(map_start + gst_row)
+    gst_dv = DataValidation(
+        type="list", formula1='"' + ",".join(GST_TREATMENTS) + '"', allow_blank=True,
+        showErrorMessage=False,
+    )
+    ws.add_data_validation(gst_dv)
+    gst_dv.add(f"{gst_col}{header_row + 1}:{gst_col}{header_row + 1000}")
+
+    helper_letter = get_column_letter(HEADER_MAP_HELPER_COL)
+    label_letter = get_column_letter(HEADER_MAP_LABEL_COL)
+    ws.cell(row=1, column=HEADER_MAP_HELPER_COL, value="Header map codes").font = NOTE_FONT
+    ws.cell(row=1, column=HEADER_MAP_LABEL_COL, value="Header map choices").font = NOTE_FONT
+    ws.cell(row=2, column=HEADER_MAP_HELPER_COL, value="IGNORE").font = BODY_FONT
+    _put_text(ws.cell(row=2, column=HEADER_MAP_LABEL_COL), "IGNORE")
+    _put_text(ws.cell(row=3, column=HEADER_MAP_LABEL_COL), "NEW - Add as new account")
+    _defined_name(wb, HEADER_MAP_CODES, f"'{HISTORY}'!${label_letter}$2:${label_letter}$3")
+    ws.column_dimensions[helper_letter].hidden = True
+    ws.column_dimensions[label_letter].hidden = True
+
+
+def _refresh_header_map_codes(wb: Workbook) -> None:
+    """Rebuild the IGNORE/NEW/chart helper after the chart is final."""
+    if HISTORY not in wb.sheetnames or COA not in wb.sheetnames:
+        return
+    ws = wb[HISTORY]
+    chart = wb[COA]
+    table = chart.tables[T_COA]
+    match = re.match(r"([A-Z]+)(\d+):([A-Z]+)(\d+)", table.ref)
+    if not match:
+        return
+    header_row, last_row = int(match.group(2)), int(match.group(4))
+    code_col = COA_COLS.index("Code") + 1
+    account_col = COA_COLS.index("Account") + 1
+    accounts = []
+    for r in range(header_row + 1, last_row + 1):
+        code = chart.cell(row=r, column=code_col).value
+        if code not in (None, ""):
+            account = chart.cell(row=r, column=account_col).value
+            accounts.append((str(code), str(account or "")))
+
+    for r in range(2, 2002):
+        ws.cell(row=r, column=HEADER_MAP_HELPER_COL).value = None
+        ws.cell(row=r, column=HEADER_MAP_LABEL_COL).value = None
+
+    _put_text(ws.cell(row=2, column=HEADER_MAP_HELPER_COL), "IGNORE")
+    for offset, (code, _account) in enumerate(accounts, start=3):
+        cell = ws.cell(row=offset, column=HEADER_MAP_HELPER_COL)
+        _put_text(cell, code)
+        cell.number_format = "@"
+
+    _put_text(ws.cell(row=2, column=HEADER_MAP_LABEL_COL), "IGNORE")
+    _put_text(ws.cell(row=3, column=HEADER_MAP_LABEL_COL), "NEW - Add as new account")
+    for offset, (code, account) in enumerate(accounts, start=4):
+        cell = ws.cell(row=offset, column=HEADER_MAP_LABEL_COL)
+        _put_text(cell, f"{code} {account}".strip())
+        cell.number_format = "@"
+
+    label_letter = get_column_letter(HEADER_MAP_LABEL_COL)
+    last = 3 + len(accounts)
+    _defined_name(wb, HEADER_MAP_CODES, f"'{HISTORY}'!${label_letter}$2:${label_letter}${last}")
 
 def _log_sheet(wb: Workbook, name: str, title: str, columns: tuple, widths: dict) -> None:
     ws = wb.create_sheet(name)
@@ -712,6 +941,10 @@ def _guide_sheet(wb: Workbook) -> None:
     ws["B2"] = "How this workbook runs"
     ws["B2"].font = TITLE_FONT
     sections = [
+        ("Start here with old workpapers",
+         "1. Press 0 Eat old workpapers on Home and choose your old GST workpapers.\n"
+         "2. Check the detected layouts and map any unknown headings once on the History sheet.\n"
+         "3. Press Finish; the source workpapers are opened read-only and never changed."),
         ("1. Fill Setup", "Client, period, GST number, and the LLM API key. Nothing else needs maintaining."),
         ("2. Import the bank file", "Import bank file reads the CSV exactly as the bank exported it. Dates and amounts are "
                                     "normalised, duplicates are refused, and the raw memo is kept for audit. "
@@ -745,7 +978,7 @@ def _guide_sheet(wb: Workbook) -> None:
         text = ws.cell(row=row, column=2, value=body)
         text.font = BODY_FONT
         text.alignment = Alignment(wrap_text=True, vertical="top")
-        ws.row_dimensions[row].height = 32
+        ws.row_dimensions[row].height = 32 + 14 * body.count("\n")
         row += 2
 
 
@@ -778,6 +1011,7 @@ def build_workbook(
     _workpaper_sheet(wb)
     _checks_sheet(wb)
     _memory_sheet(wb)
+    _history_sheet(wb)
     _log_sheet(wb, LLMLOG, "LLM request log", (
         "Request", "Timestamp", "Model", "Rows", "Prompt tokens", "Completion tokens",
         "Latency ms", "HTTP", "Response hash", "Note",
@@ -847,12 +1081,13 @@ def _apply_setup_values(wb: Workbook, *, client, period, coa) -> None:
         table = sheet.tables[T_COA]
         old_last = int(table.ref.rsplit(":", 1)[1][1:])
         clear_to = max(old_last, header_row + 200, header_row + len(rows))
-        for row in sheet.iter_rows(min_row=header_row + 1, max_row=clear_to, max_col=7):
+        for row in sheet.iter_rows(min_row=header_row + 1, max_row=clear_to, max_col=len(COA_COLS)):
             for cell in row:
                 cell.value = None
         for offset, row_values in enumerate(rows):
             r = header_row + 1 + offset
-            for c, value in enumerate(row_values, start=1):
+            values = list(row_values)
+            for c, value in enumerate(values, start=1):
                 cell = sheet.cell(row=r, column=c)
                 if isinstance(value, str):
                     _put_text(cell, value)
@@ -861,8 +1096,18 @@ def _apply_setup_values(wb: Workbook, *, client, period, coa) -> None:
                 cell.font = BODY_FONT
                 if c == 1:
                     cell.number_format = "@"
+            # An explicit Judgement (including a deliberate blank) wins; only
+            # derive it when the caller left the column out.
+            supplied = values[len(COA_COLS) - 1] if len(values) >= len(COA_COLS) else None
+            if supplied is None:
+                code = str(values[0]) if values else ""
+                cell = sheet.cell(row=r, column=len(COA_COLS))
+                _put_text(cell, "Y" if code in COA_JUDGEMENT else "")
+                cell.font = BODY_FONT
         last = header_row + max(len(rows), 1)
-        sheet.tables[T_COA].ref = f"A{header_row}:G{last}"
+        sheet.tables[T_COA].ref = f"A{header_row}:H{last}"
+
+    _refresh_header_map_codes(wb)
 
 
 def workbook_filename(client_name: str = "", start=None, end=None) -> str:

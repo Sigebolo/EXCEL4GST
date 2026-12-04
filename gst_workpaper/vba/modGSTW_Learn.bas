@@ -103,7 +103,8 @@ End Function
 ' Ambiguous memory returns the leading code with a low confidence, so the row
 ' lands in Review with both codes named in the reason.
 Public Function LearnedCode(ByVal signature As String, ByVal amount As Double, _
-                            ByRef confidence As Double, ByRef reason As String) As String
+                            ByRef confidence As Double, ByRef reason As String, _
+                            Optional ByVal legacySignature As String = "") As String
     Dim lo As ListObject
     Dim i As Long
     Dim key As String
@@ -122,6 +123,26 @@ Public Function LearnedCode(ByVal signature As String, ByVal amount As Double, _
     Dim secondWeight As Double
     Dim bestTrust As Long
     Dim entry As Variant
+    Dim matches As Object
+    Dim rowKey As String
+    Dim matchType As Long
+    Dim compactKey As String
+    Dim compactSig As String
+    Dim legacyKey As String
+    Dim legacyCompact As String
+    Dim bestLen As Long
+    Dim bestKey As String
+    Dim anyExact As Boolean
+    Dim useCode1 As String
+    Dim useCode2 As String
+    Dim useTop1 As Double
+    Dim useTop2 As Double
+    Dim useWeight1 As Double
+    Dim useWeight2 As Double
+    Dim useValue As Double
+    Dim weightValue As Double
+    Dim label1 As String
+    Dim label2 As String
 
     confidence = 0
     reason = ""
@@ -130,6 +151,7 @@ Public Function LearnedCode(ByVal signature As String, ByVal amount As Double, _
     If lo Is Nothing Then Exit Function
 
     key = UCase$(Trim$(signature))
+    legacyKey = UCase$(Trim$(legacySignature))
     If Len(key) = 0 Then Exit Function
 
     Set weights = CreateObject("Scripting.Dictionary")
@@ -137,38 +159,73 @@ Public Function LearnedCode(ByVal signature As String, ByVal amount As Double, _
     Set trustSeen = CreateObject("Scripting.Dictionary")
     Set exactSeen = CreateObject("Scripting.Dictionary")
     Set lastSeen = CreateObject("Scripting.Dictionary")
+    Set matches = CreateObject("Scripting.Dictionary")
+    compactSig = Replace(key, " ", "")
+    legacyCompact = Replace(legacyKey, " ", "")
 
     For i = 1 To DataRows(lo)
-        If UCase$(CellText(lo, i, "Key")) = key Then
-            code = CellText(lo, i, "Code")
-            If Len(code) > 0 Then
-                amountText = CellText(lo, i, "Amount")
-                exact = False
-                If Len(amountText) > 0 Then
-                    exact = (Abs(Val(Replace(amountText, ",", ".")) - amount) <= AMOUNT_TOLERANCE)
-                End If
+        rowKey = UCase$(Trim$(CellText(lo, i, "Key")))
+        If Len(rowKey) > 0 Then
+            ' Try the current signature first; fall back to the pre-V3 one so
+            ' memory rows loaded from an older CSV still match.
+            matchType = SignatureMatchType(rowKey, key, compactSig)
+            If matchType = 0 And Len(legacyKey) > 0 Then
+                matchType = SignatureMatchType(rowKey, legacyKey, legacyCompact)
+            End If
 
-                ' Every remembered row is a payee-level hint; an exact amount is
-                ' a much stronger one. A blank Amount was entered by hand and
-                ' covers the payee whatever the amount.
-                weight = (1 + CellNum(lo, i, "Trust"))
-                If exact Then weight = weight * 3
+            If matchType > 0 Then
+                matches(i) = matchType
+                If matchType = 1 Then
+                    anyExact = True
+                Else
+                    compactKey = Replace(rowKey, " ", "")
+                    If Len(compactKey) > bestLen Then
+                        bestLen = Len(compactKey)
+                        bestKey = rowKey
+                    End If
+                End If
+            End If
+        End If
+    Next i
 
-                If Not weights.Exists(code) Then
-                    weights(code) = 0
-                    usesTotal(code) = 0
-                    trustSeen(code) = 0
-                    exactSeen(code) = False
-                    lastSeen(code) = ""
-                End If
-                weights(code) = weights(code) + weight
-                usesTotal(code) = usesTotal(code) + CellNum(lo, i, "Uses")
-                If exact Then exactSeen(code) = True
-                If CellNum(lo, i, "Trust") > trustSeen(code) Then
-                    trustSeen(code) = CLng(CellNum(lo, i, "Trust"))
-                End If
-                If StrComp(CellText(lo, i, "Last Seen"), CStr(lastSeen(code)), vbTextCompare) > 0 Then
-                    lastSeen(code) = CellText(lo, i, "Last Seen")
+    If matches.Count = 0 Then Exit Function
+
+    For i = 1 To DataRows(lo)
+        If matches.Exists(i) Then
+            matchType = CLng(matches(i))
+            If (anyExact And matchType = 1) Or _
+               (Not anyExact And matchType > 1 And _
+                Len(Replace(UCase$(Trim$(CellText(lo, i, "Key"))), " ", "")) = bestLen) Then
+                code = CellText(lo, i, "Code")
+                If Len(code) > 0 Then
+                    amountText = CellText(lo, i, "Amount")
+                    exact = False
+                    If Len(amountText) > 0 Then
+                        exact = (Abs(Val(Replace(amountText, ",", ".")) - amount) <= AMOUNT_TOLERANCE)
+                    End If
+
+                    ' Every remembered row is a payee-level hint; an exact amount is
+                    ' a much stronger one. A blank Amount was entered by hand and
+                    ' covers the payee whatever the amount.
+                    weight = (1 + CellNum(lo, i, "Trust"))
+                    If exact Then weight = weight * 3
+
+                    If Not weights.Exists(code) Then
+                        weights(code) = 0
+                        usesTotal(code) = 0
+                        trustSeen(code) = 0
+                        exactSeen(code) = False
+                        lastSeen(code) = ""
+                    End If
+                    weights(code) = weights(code) + weight
+                    usesTotal(code) = usesTotal(code) + CellNum(lo, i, "Uses")
+                    If exact Then exactSeen(code) = True
+                    If CellNum(lo, i, "Trust") > trustSeen(code) Then
+                        trustSeen(code) = CLng(CellNum(lo, i, "Trust"))
+                    End If
+                    If StrComp(CellText(lo, i, "Last Seen"), CStr(lastSeen(code)), vbTextCompare) > 0 Then
+                        lastSeen(code) = CellText(lo, i, "Last Seen")
+                    End If
                 End If
             End If
         End If
@@ -189,10 +246,38 @@ Public Function LearnedCode(ByVal signature As String, ByVal amount As Double, _
     If topWeight <= 0 Then Exit Function
 
     If secondWeight > 0 And topWeight < secondWeight * 1.5 Then
-        LearnedCode = topCode
+        useTop1 = -1
+        useTop2 = -1
+        useWeight1 = -1
+        useWeight2 = -1
+        For Each entry In usesTotal.Keys
+            useValue = CDbl(usesTotal(entry))
+            weightValue = CDbl(weights(entry))
+            If Len(useCode1) = 0 Or useValue > useTop1 Or _
+               (useValue = useTop1 And weightValue > useWeight1) Then
+                useCode2 = useCode1
+                useTop2 = useTop1
+                useWeight2 = useWeight1
+                useCode1 = CStr(entry)
+                useTop1 = useValue
+                useWeight1 = weightValue
+            ElseIf Len(useCode2) = 0 Or useValue > useTop2 Or _
+                   (useValue = useTop2 And weightValue > useWeight2) Then
+                useCode2 = CStr(entry)
+                useTop2 = useValue
+                useWeight2 = weightValue
+            End If
+        Next entry
+
+        label1 = useCode1
+        label2 = useCode2
+        If Len(ChartAccountName(useCode1)) > 0 Then label1 = label1 & " " & ChartAccountName(useCode1)
+        If Len(ChartAccountName(useCode2)) > 0 Then label2 = label2 & " " & ChartAccountName(useCode2)
+
+        LearnedCode = useCode1
         confidence = 0.5
-        reason = "Remembered codes disagree for this payee (" & topCode & " and " & secondCode & _
-                 ") - choose the right one"
+        reason = "Choose: " & label1 & " (" & CStr(CLng(useTop1)) & ChrW$(&HD7) & ") or " & _
+                 label2 & " (" & CStr(CLng(useTop2)) & ChrW$(&HD7) & ")"
         Exit Function
     End If
 
@@ -210,6 +295,52 @@ Public Function LearnedCode(ByVal signature As String, ByVal amount As Double, _
         reason = reason & " for this payee - check the amount"
     End If
     If Len(CStr(lastSeen(topCode))) > 0 Then reason = reason & ", last " & CStr(lastSeen(topCode))
+    If Not anyExact And Len(bestKey) > 0 Then reason = reason & " (matched '" & bestKey & "')"
+End Function
+
+Private Function SignatureMatchType(ByVal rowKey As String, ByVal key As String, _
+                                    ByVal compactSig As String) As Long
+    Dim compactKey As String
+
+    If rowKey = key Then
+        SignatureMatchType = 1
+    ElseIf Len(key) > Len(rowKey) Then
+        If Left$(key, Len(rowKey) + 1) = rowKey & " " Then
+            If WordCount(rowKey) >= 2 Then SignatureMatchType = 2
+        End If
+    End If
+    If SignatureMatchType = 0 Then
+        compactKey = Replace(rowKey, " ", "")
+        If Len(compactKey) >= 6 Then
+            If Left$(compactSig, Len(compactKey)) = compactKey Then SignatureMatchType = 3
+        End If
+    End If
+End Function
+
+Private Function WordCount(ByVal text As String) As Long
+    Dim parts() As String
+    Dim i As Long
+    Dim count As Long
+
+    parts = Split(Trim$(text), " ")
+    For i = LBound(parts) To UBound(parts)
+        If Len(parts(i)) > 0 Then count = count + 1
+    Next i
+    WordCount = count
+End Function
+
+Private Function ChartAccountName(ByVal code As String) As String
+    Dim coa As ListObject
+    Dim i As Long
+
+    Set coa = Tbl(T_COA)
+    If coa Is Nothing Then Exit Function
+    For i = 1 To DataRows(coa)
+        If StrComp(CellText(coa, i, "Code"), code, vbTextCompare) = 0 Then
+            ChartAccountName = CellText(coa, i, "Account")
+            Exit Function
+        End If
+    Next i
 End Function
 
 ' --- Memory file ---------------------------------------------------------
@@ -412,7 +543,12 @@ Private Function LoadMemoryFrom(ByVal path As String) As String
                 arr(r, c + 1) = item(c)
             Next c
         Next r
-        lo.DataBodyRange.Value = arr
+        ' A code is an identifier: keep the Code column text so CSV codes like
+        ' 0100 are written back with their leading zero, not as the number 100.
+        With lo.DataBodyRange
+            .Columns(ColIdx(lo, "Code")).NumberFormat = "@"
+            .Value = arr
+        End With
     End If
 
     LoadMemoryFrom = entries.Count & " remembered code(s) loaded from " & fso.GetFileName(path) & "."
@@ -424,12 +560,32 @@ End Function
 ' corrected, 0 = nothing to do.
 Private Function RememberOne(ByVal memo As String, ByVal amount As Double, ByVal code As String, _
                              ByVal trust As Long, ByVal source As String) As Long
+    RememberOne = RememberCore(memo, amount, code, trust, source, JobLabel(), _
+                               True, False, (source = "Reviewed" Or source = "Manual"))
+End Function
+
+' A row read from an old workpaper. Empty amount means payee-level (R5.1), so a
+' blank Amount cell is written, never 0. Two codes for one payee in one old
+' file are a conflict, not a change of mind, so both rows are kept (R5.4).
+Public Function RememberHistory(ByVal payee As String, ByVal code As String, _
+                                ByVal fileLabel As String) As Long
+    RememberHistory = RememberCore(payee, Empty, code, TRUST_REVIEWED, "History", _
+                                   "History: " & fileLabel, False, True, False)
+End Function
+
+' The shared body of RememberOne and RememberHistory. amount is a Variant so a
+' history row can pass Empty and get a blank Amount cell.
+Private Function RememberCore(ByVal memo As String, ByVal amount As Variant, _
+                              ByVal code As String, ByVal trust As Long, _
+                              ByVal source As String, ByVal job As String, _
+                              ByVal sameJobReplaces As Boolean, _
+                              ByVal countEveryHit As Boolean, _
+                              ByVal forgetConflicts As Boolean) As Long
     Dim lo As ListObject
     Dim i As Long
     Dim key As String
     Dim rowAmount As String
     Dim sameAmount As Boolean
-    Dim job As String
     Dim idx As Long
     Dim blankRow As Long
 
@@ -438,11 +594,10 @@ Private Function RememberOne(ByVal memo As String, ByVal amount As Double, ByVal
     If Len(key) = 0 Then Exit Function
     code = Trim$(code)
     If Len(code) = 0 Then Exit Function
-    job = JobLabel()
 
     ' A person has decided. Any earlier answer for the same payee and amount is
     ' superseded, so a conflict cannot survive the review that settles it.
-    If source = "Reviewed" Or source = "Manual" Then ForgetConflicts lo, key, amount, code
+    If forgetConflicts Then DropConflictingRows lo, key, amount, code
 
     If DataRows(lo) = 1 Then
         If Len(CellText(lo, 1, "Key")) = 0 Then blankRow = 1
@@ -451,33 +606,48 @@ Private Function RememberOne(ByVal memo As String, ByVal amount As Double, ByVal
     For i = 1 To DataRows(lo)
         If UCase$(CellText(lo, i, "Key")) = key Then
             rowAmount = CellText(lo, i, "Amount")
-            sameAmount = (Len(rowAmount) = 0)
-            If Not sameAmount Then
-                sameAmount = (Abs(Val(Replace(rowAmount, ",", ".")) - amount) <= AMOUNT_TOLERANCE)
+            If IsEmpty(amount) Then
+                ' A blank Amount is a payee-level rule, so only a blank row matches.
+                sameAmount = (Len(rowAmount) = 0)
+            Else
+                sameAmount = (Len(rowAmount) = 0)
+                If Not sameAmount Then
+                    sameAmount = (Abs(Val(Replace(rowAmount, ",", ".")) - amount) <= AMOUNT_TOLERANCE)
+                End If
             End If
 
             If sameAmount Then
                 If UCase$(CellText(lo, i, "Code")) = UCase$(code) Then
-                    If StrComp(CellText(lo, i, "Workpaper"), job, vbTextCompare) <> 0 Then
+                    If countEveryHit Then
+                        SetCell lo, i, "Uses", CellNum(lo, i, "Uses") + 1
+                    ElseIf StrComp(CellText(lo, i, "Workpaper"), job, vbTextCompare) <> 0 Then
                         SetCell lo, i, "Uses", CellNum(lo, i, "Uses") + 1
                     End If
-                    If trust > CellNum(lo, i, "Trust") Then
-                        SetCell lo, i, "Trust", trust
-                        SetCell lo, i, "Source", source
+                    ' Provenance is never relabelled: a history row keeps its
+                    ' Workpaper and Source, but may still raise Uses and Last Seen.
+                    If UCase$(CellText(lo, i, "Source")) <> "HISTORY" Then
+                        If trust > CellNum(lo, i, "Trust") Then
+                            SetCell lo, i, "Trust", trust
+                            SetCell lo, i, "Source", source
+                        End If
+                        SetCell lo, i, "Workpaper", job
                     End If
                     SetCell lo, i, "Last Seen", Format$(Date, "yyyy-mm-dd")
-                    SetCell lo, i, "Workpaper", job
-                    RememberOne = 2
+                    RememberCore = 2
                     Exit Function
-                ElseIf StrComp(CellText(lo, i, "Workpaper"), job, vbTextCompare) = 0 Then
-                    ' The accountant changed their mind inside the same job: replace it.
-                    SetCell lo, i, "Code", code
-                    SetCell lo, i, "Trust", trust
-                    SetCell lo, i, "Source", source
-                    SetCell lo, i, "Last Seen", Format$(Date, "yyyy-mm-dd")
-                    SetCell lo, i, "Sample", Left$(memo, 80)
-                    RememberOne = 2
-                    Exit Function
+                ElseIf sameJobReplaces Then
+                    If StrComp(CellText(lo, i, "Workpaper"), job, vbTextCompare) = 0 Then
+                        If UCase$(CellText(lo, i, "Source")) <> "HISTORY" Then
+                            ' The accountant changed their mind inside the same job: replace it.
+                            SetCodeText lo, i, code
+                            SetCell lo, i, "Trust", trust
+                            SetCell lo, i, "Source", source
+                            SetCell lo, i, "Last Seen", Format$(Date, "yyyy-mm-dd")
+                            SetCell lo, i, "Sample", Left$(memo, 80)
+                            RememberCore = 2
+                            Exit Function
+                        End If
+                    End If
                 End If
                 ' Different jobs disagree: keep both rows, so Lookup can flag it.
             End If
@@ -492,21 +662,25 @@ Private Function RememberOne(ByVal memo As String, ByVal amount As Double, ByVal
     End If
 
     SetCell lo, idx, "Key", key
-    SetCell lo, idx, "Amount", amount
-    SetCell lo, idx, "Code", code
+    If IsEmpty(amount) Then
+        SetCell lo, idx, "Amount", Empty
+    Else
+        SetCell lo, idx, "Amount", amount
+    End If
+    SetCodeText lo, idx, code
     SetCell lo, idx, "Uses", 1
     SetCell lo, idx, "Trust", trust
     SetCell lo, idx, "Source", source
     SetCell lo, idx, "Last Seen", Format$(Date, "yyyy-mm-dd")
     SetCell lo, idx, "Workpaper", job
     SetCell lo, idx, "Sample", Left$(memo, 80)
-    RememberOne = 1
+    RememberCore = 1
 End Function
 
 ' Delete other codes remembered for the same payee and the same amount. A
 ' blank Amount is a deliberate "any amount" rule and is left alone; a numeric
 ' amount only speaks for itself, so only numeric matches are removed.
-Private Sub ForgetConflicts(ByVal lo As ListObject, ByVal key As String, _
+Private Sub DropConflictingRows(ByVal lo As ListObject, ByVal key As String, _
                             ByVal amount As Double, ByVal keepCode As String)
     Dim i As Long
     Dim rowAmount As String
@@ -656,7 +830,7 @@ Private Function WholeOrZero(ByVal text As String) As Long
     End If
 End Function
 
-Private Function IsHeaderRow(ByVal fields() As String) As Boolean
+Private Function IsHeaderRow(fields() As String) As Boolean
     Dim hasKey As Boolean
     Dim hasCode As Boolean
     Dim i As Long
@@ -667,7 +841,7 @@ Private Function IsHeaderRow(ByVal fields() As String) As Boolean
     IsHeaderRow = hasKey And hasCode
 End Function
 
-Private Function ColumnMap(ByVal fields() As String) As Object
+Private Function ColumnMap(fields() As String) As Object
     Dim map As Object
     Dim i As Long
     Set map = CreateObject("Scripting.Dictionary")
@@ -677,7 +851,7 @@ Private Function ColumnMap(ByVal fields() As String) As Object
     Set ColumnMap = map
 End Function
 
-Private Function FieldAt(ByVal fields() As String, ByVal map As Object, ByVal name As String) As String
+Private Function FieldAt(fields() As String, ByVal map As Object, ByVal name As String) As String
     Dim idx As Long
     If map Is Nothing Then Exit Function
     If Not map.Exists(name) Then Exit Function
@@ -689,7 +863,7 @@ End Function
 
 ' Minimal RFC4180: quoted fields, doubled quotes inside them, commas inside
 ' quotes. Bank memos contain commas, so this cannot be a Split().
-Private Function ParseCsvLine(ByVal line As String) As String()
+Public Function ParseCsvLine(ByVal line As String) As String()
     Dim fields() As String
     Dim field As String
     Dim i As Long
@@ -732,7 +906,7 @@ Private Function ParseCsvLine(ByVal line As String) As String()
     ParseCsvLine = fields
 End Function
 
-Private Function CsvLine(ByVal values As Variant) As String
+Public Function CsvLine(ByVal values As Variant) As String
     Dim i As Long
     Dim out As String
     For i = LBound(values) To UBound(values)
@@ -755,7 +929,7 @@ End Function
 
 ' UTF-8 through ADODB when it is available (NZ memos carry macrons), with a
 ' plain ANSI file fallback so the feature still works on an odd install.
-Private Function ReadAllText(ByVal path As String) As String
+Public Function ReadAllText(ByVal path As String) As String
     Dim stream As Object
     Dim fnum As Integer
     Dim line As String
@@ -795,7 +969,7 @@ Failed:
     ReadAllText = ""
 End Function
 
-Private Function WriteAllText(ByVal path As String, ByVal text As String) As Boolean
+Public Function WriteAllText(ByVal path As String, ByVal text As String) As Boolean
     Dim stream As Object
     Dim fnum As Integer
 

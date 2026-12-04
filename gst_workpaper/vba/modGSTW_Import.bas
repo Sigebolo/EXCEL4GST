@@ -42,6 +42,11 @@ Public Function ImportBankFile(ByVal filePath As String) As String
     Dim balances() As Double
     Dim fingerprints() As String
 
+    Dim occurrences As Object
+    Dim base As String
+    Dim legacyBase As String
+    Dim occurrence As Long
+
     Dim accepted As Long
     Dim duplicates As Long
     Dim skipped As Long
@@ -111,17 +116,33 @@ Public Function ImportBankFile(ByVal filePath As String) As String
             "Could not find an amount column, or debit and credit columns, in the header."
     End If
 
-    firstDataRow = IIf(hasHeader, headerRow + 1, 1)
+    ' No header: lines(0) is the first transaction, not a header to skip.
+    firstDataRow = IIf(hasHeader, headerRow + 1, 0)
 
-    ' Existing fingerprints: an import must never double-count a line.
+    ' Existing fingerprints: an import must never double-count a line. Rows
+    ' written before occurrence numbers existed have no "#n" suffix, so read
+    ' them as occurrence 1.
     Dim seen As Object
     Set seen = CreateObject("Scripting.Dictionary")
+    ' Fingerprints written before V3 used an ASCII-only memo rule. Keep a
+    ' snapshot of the stored rows so a legacy hash can still be recognised,
+    ' without letting a newly accepted row hide a later line in this file.
+    Dim legacyStored As Object
+    Set legacyStored = CreateObject("Scripting.Dictionary")
     Dim existing As Long
     For existing = 1 To DataRows(bankTbl)
         Dim fp As String
         fp = CellText(bankTbl, existing, "Fingerprint")
-        If Len(fp) > 0 Then seen(fp) = True
+        If Len(fp) > 0 Then
+            If InStr(fp, "#") = 0 Then fp = fp & "#1"
+            seen(fp) = True
+            legacyStored(fp) = True
+        End If
     Next existing
+
+    ' Identical real lines are told apart by how often the base fingerprint has
+    ' already appeared in this file: the first is "#1", the second "#2", ...
+    Set occurrences = CreateObject("Scripting.Dictionary")
     serial = NextTransactionSerial(bankTbl)
 
     total = UBound(lines) - firstDataRow + 1
@@ -148,15 +169,27 @@ Public Function ImportBankFile(ByVal filePath As String) As String
                     Dim amount As Double
                     amount = ParseAmount(FieldAt(fields, colAmount))
                     If colAmount = 0 Then
-                        amount = ParseAmount(FieldAt(fields, colCredit)) - ParseAmount(FieldAt(fields, colDebit))
+                        ' Some exports already sign the Debit column; money out
+                        ' is negative either way.
+                        amount = Abs(ParseAmount(FieldAt(fields, colCredit))) - Abs(ParseAmount(FieldAt(fields, colDebit)))
                     End If
                     Dim balance As Double
                     balance = ParseAmount(FieldAt(fields, colBalance))
 
                     Dim fingerprint As String
-                    fingerprint = FingerprintOf(parsedDate, memo, amount, balance)
+                    base = FingerprintOf(parsedDate, memo, amount, balance)
+                    legacyBase = FingerprintOfLegacy(parsedDate, memo, amount, balance)
+                    If occurrences.Exists(base) Then
+                        occurrence = occurrences(base) + 1
+                    Else
+                        occurrence = 1
+                    End If
+                    occurrences(base) = occurrence
+                    fingerprint = base & "#" & CStr(occurrence)
 
-                    If seen.Exists(fingerprint) Then
+                    If seen.Exists(fingerprint) Or _
+                       legacyStored.Exists(legacyBase) Or _
+                       legacyStored.Exists(legacyBase & "#" & CStr(occurrence)) Then
                         duplicates = duplicates + 1
                     Else
                         accepted = accepted + 1
@@ -556,7 +589,19 @@ Private Function FingerprintOf(ByVal d As Date, ByVal memo As String, ByVal amou
     FingerprintOf = SimpleHash(key)
 End Function
 
-Public Function NormaliseMemo(ByVal memo As String) As String
+' The hash a pre-V3 workbook stored for this line. New rows still use
+' FingerprintOf, but a re-import has to recognise the old hash as the same line.
+Private Function FingerprintOfLegacy(ByVal d As Date, ByVal memo As String, ByVal amount As Double, _
+                                     ByVal balance As Double) As String
+    Dim key As String
+    key = Format$(d, "yyyymmdd") & "|" & NormaliseMemoLegacy(memo) & "|" & _
+          Format$(amount, "0.00") & "|" & Format$(balance, "0.00")
+    FingerprintOfLegacy = SimpleHash(key)
+End Function
+
+' Frozen copy of the pre-V3 ASCII-only memo rule, used only to recognise
+' fingerprints and memory keys written by older workbooks. Do not change it.
+Public Function NormaliseMemoLegacy(ByVal memo As String) As String
     Dim i As Long
     Dim ch As String
     Dim out As String
@@ -573,7 +618,76 @@ Public Function NormaliseMemo(ByVal memo As String) As String
             lastSpace = True
         End If
     Next i
+    NormaliseMemoLegacy = Trim$(out)
+End Function
+
+Public Function NormaliseMemo(ByVal memo As String) As String
+    Dim i As Long
+    Dim ch As String
+    Dim code As Long
+    Dim out As String
+    Dim folded As String
+    Dim lastSpace As Boolean
+
+    memo = Trim$(memo)
+    For i = 1 To Len(memo)
+        ch = Mid$(memo, i, 1)
+        code = AscW(ch)
+        If code < 0 Then code = code + 65536
+
+        folded = ""
+        Select Case code
+            Case &H100, &H101: folded = "A"
+            Case &H112, &H113: folded = "E"
+            Case &H12A, &H12B: folded = "I"
+            Case &H14C, &H14D: folded = "O"
+            Case &H16A, &H16B: folded = "U"
+        End Select
+
+        If Len(folded) > 0 Then
+            out = out & folded
+            lastSpace = False
+        ElseIf (ch >= "A" And ch <= "Z") Or (ch >= "a" And ch <= "z") Or (ch >= "0" And ch <= "9") Then
+            out = out & UCase$(ch)
+            lastSpace = False
+        ElseIf (AscW(ch) > 127 Or code > 32767) And IsLetterCode(code) Then
+            out = out & UCase$(ch)
+            lastSpace = False
+        ElseIf Not lastSpace Then
+            out = out & " "
+            lastSpace = True
+        End If
+    Next i
     NormaliseMemo = Trim$(out)
+End Function
+
+Private Function IsLetterCode(ByVal code As Long) As Boolean
+    Select Case code
+        Case &HC0 To &HD6, &HD8 To &HF6, &HF8 To &H2AF
+            IsLetterCode = True
+        Case &H370 To &H37D, &H37F To &H3FF
+            IsLetterCode = True
+        Case &H400 To &H4FF
+            IsLetterCode = True
+        Case &H531 To &H556, &H561 To &H587
+            IsLetterCode = True
+        Case &H900 To &H97F
+            IsLetterCode = True
+        Case &H1E00 To &H1EFF
+            IsLetterCode = True
+        Case &H3041 To &H3096, &H30A1 To &H30FA, &H30FC To &H30FF
+            IsLetterCode = True
+        Case &H3400 To &H4DBF
+            IsLetterCode = True
+        Case &H4E00 To &H9FFF
+            IsLetterCode = True
+        Case &HAC00 To &HD7AF
+            IsLetterCode = True
+        Case &HF900 To &HFAFF
+            IsLetterCode = True
+        Case &H20000 To &H2FA1F
+            IsLetterCode = True
+    End Select
 End Function
 
 Private Function NextTransactionSerial(ByVal lo As ListObject) As Long

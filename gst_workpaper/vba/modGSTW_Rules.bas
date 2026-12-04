@@ -32,7 +32,9 @@ Public Function AutoCode() As String
     Dim memory As Object
     Dim exactMemory As Object
     Dim chart As Object
+    Dim judgement As Object
     Dim signature As String
+    Dim legacySignature As String
 
     Set coding = RequireTbl(T_CODING)
     Set coa = RequireTbl(T_COA)
@@ -40,6 +42,7 @@ Public Function AutoCode() As String
     Set memory = BuildMemory(coding, False)
     Set exactMemory = BuildMemory(coding, True)
     Set chart = BuildChart(coa)
+    Set judgement = BuildJudgement(coa)
 
     ' Load the codes earlier workpapers taught us, once per session.
     EnsureMemoryLoaded
@@ -48,10 +51,13 @@ Public Function AutoCode() As String
 
     For i = 1 To DataRows(coding)
         If Len(CellText(coding, i, "Tx ID")) > 0 Then
-            If CellText(coding, i, "Status") = "Uncoded" Or Len(CellText(coding, i, "Code")) = 0 Then
+            If UCase$(CellText(coding, i, "Method")) <> "MANUAL" And _
+               Len(CellText(coding, i, "Reviewed By")) = 0 And _
+               (CellText(coding, i, "Status") = "Uncoded" Or Len(CellText(coding, i, "Code")) = 0) Then
                 memo = CellText(coding, i, "Memo")
                 amount = CellNum(coding, i, "Amount")
                 signature = MemoSignature(memo)
+                legacySignature = MemoSignatureLegacy(memo)
 
                 suggestion = ""
                 confidence = 0
@@ -70,7 +76,7 @@ Public Function AutoCode() As String
                     method = "Memory"
                 Else
                     ' What previous workpapers decided for this payee.
-                    suggestion = LearnedCode(signature, amount, confidence, reason)
+                    suggestion = LearnedCode(signature, amount, confidence, reason, legacySignature)
                     If Len(suggestion) > 0 Then
                         method = "Learned"
                     Else
@@ -82,7 +88,16 @@ Public Function AutoCode() As String
                 If Len(suggestion) > 0 Then
                     status = "Coded"
                     If confidence < CfgNum("Cfg_MinConfidence") Then status = "Review"
-                    SetCell coding, i, "Code", suggestion
+                    ' A chart keyword is only a guess for accounts that need the
+                    ' accountant's call; memory and learned codes are evidence.
+                    If method = "Rule" Then
+                        If judgement.Exists(suggestion) Then
+                            status = "Review"
+                            reason = "Accountant decides: " & CStr(judgement(suggestion)) & _
+                                     " (business or private?)"
+                        End If
+                    End If
+                    SetCodeText coding, i, suggestion
                     SetCell coding, i, "Method", method
                     SetCell coding, i, "Confidence", confidence
                     SetCell coding, i, "Reason", reason
@@ -117,12 +132,20 @@ End Function
 ' A payee signature: letters and digits only, so "BUNNINGS 4835****1088" and
 ' "Bunnings-9518" do not become two different suppliers.
 Public Function MemoSignature(ByVal memo As String) As String
-    Dim normal As String
+    MemoSignature = SignatureFromNormalised(NormaliseMemo(memo))
+End Function
+
+' The signature a pre-V3 workbook used for the same memo. Memory keys written
+' with the old ASCII rule still have to match, without rewriting the rows.
+Public Function MemoSignatureLegacy(ByVal memo As String) As String
+    MemoSignatureLegacy = SignatureFromNormalised(NormaliseMemoLegacy(memo))
+End Function
+
+Private Function SignatureFromNormalised(ByVal normal As String) As String
     Dim tokens() As String
     Dim i As Long
     Dim out As String
 
-    normal = NormaliseMemo(memo)
     tokens = Split(normal, " ")
     ' First three tokens carry the supplier on a bank line; the rest are card
     ' numbers, times and reference junk.
@@ -132,7 +155,7 @@ Public Function MemoSignature(ByVal memo As String) As String
             out = out & tokens(i)
         End If
     Next i
-    MemoSignature = Left$(out, 40)
+    SignatureFromNormalised = Left$(out, 40)
 End Function
 
 ' WithIncludeAmount = True keys the memory by payee and exact amount, which
@@ -149,12 +172,17 @@ Private Function BuildMemory(ByVal coding As ListObject, ByVal withAmount As Boo
     dict.CompareMode = 1 ' TextCompare
 
     For i = 1 To DataRows(coding)
-        code = CellText(coding, i, "Code")
-        signature = MemoSignature(CellText(coding, i, "Memo"))
-        If Len(code) > 0 And Len(signature) > 0 Then
-            key = signature
-            If withAmount Then key = key & "|" & Format$(CellNum(coding, i, "Amount"), "0.00")
-            If Not dict.Exists(key) Then dict(key) = code
+        ' Only a settled row may teach the next one. A Review row, an LLM
+        ' answer below the confidence bar or an ambiguous keyword tie must not
+        ' come back as a confident "same payee" code.
+        If CellText(coding, i, "Status") = "Coded" Then
+            code = CellText(coding, i, "Code")
+            signature = MemoSignature(CellText(coding, i, "Memo"))
+            If Len(code) > 0 And Len(signature) > 0 Then
+                key = signature
+                If withAmount Then key = key & "|" & Format$(CellNum(coding, i, "Amount"), "0.00")
+                If Not dict.Exists(key) Then dict(key) = code
+            End If
         End If
     Next i
     Set BuildMemory = dict
@@ -181,6 +209,34 @@ Private Function BuildChart(ByVal coa As ListObject) As Object
         End If
     Next i
     Set BuildChart = dict
+End Function
+
+' Accounts flagged Judgement = Y need the accountant to say whether the cost is
+' business or private. An older workbook without the column has no such accounts.
+Private Function BuildJudgement(ByVal coa As ListObject) As Object
+    Dim dict As Object
+    Dim i As Long
+    Dim code As String
+    Dim flag As String
+
+    Set dict = CreateObject("Scripting.Dictionary")
+    dict.CompareMode = 1
+
+    If ColIdx(coa, "Judgement") = 0 Then
+        Set BuildJudgement = dict
+        Exit Function
+    End If
+
+    For i = 1 To DataRows(coa)
+        code = CellText(coa, i, "Code")
+        flag = UCase$(CellText(coa, i, "Judgement"))
+        If Len(code) > 0 And (flag = "Y" Or flag = "YES") Then
+            If Not dict.Exists(code) Then
+                dict(code) = CellText(coa, i, "Account")
+            End If
+        End If
+    Next i
+    Set BuildJudgement = dict
 End Function
 
 Private Sub ScoreChart(ByVal chart As Object, ByVal memo As String, ByVal amount As Double, _

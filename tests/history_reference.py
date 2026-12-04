@@ -1,0 +1,332 @@
+"""Reference model of the "Eat old workpapers" scan in modGSTW_History.bas.
+
+This is deliberately small and readable: it is the executable version of the
+rules the macros implement, so the tests can exercise the behaviour on
+openpyxl-read cell values instead of only grepping the .bas source. Nothing
+here runs the macros; it is a reference, not a second implementation.
+
+It mirrors:
+
+  * header row search in the first 30 rows (R2.1);
+  * a code heading means vertical, a payee heading plus at least two numeric
+    columns below means horizontal (R2.2-R2.4);
+  * the payee column and the bookkeeping columns that are not accounts
+    (R2.5, R3.3);
+  * total rows, split rows, blank payees/codes and text amounts (R3.4-R3.6);
+  * heading normalisation and exact chart / header-map resolution (R4.1).
+
+Values are read the way ``Value2`` reads them: a number stays a number even
+when the column is too narrow to display it, and a text amount stays text.
+"""
+
+from collections import namedtuple
+
+HEADER_SCAN_ROWS = 30
+MAX_COLUMNS = 60
+NUMERIC_LOOKAHEAD = 25
+TOTAL_CHECK_COLUMNS = 4
+
+# Normalised with norm_heading() before comparison, exactly like the VBA.
+CODE_HEADING_WORDS = (
+    "CODE", "ACCOUNT", "ACCOUNTCODE", "AC", "GL", "GLCODE",
+    "科目", "编码",
+)
+PAYEE_HEADING_WORDS = (
+    "PAIDTO", "PAYEE", "DESCRIPTION", "DETAILS", "PARTICULARS",
+    "MEMO", "NARRATIVE", "OTHERPARTY", "NAME", "收款方", "描述",
+)
+BOOKKEEPING_HEADING_WORDS = (
+    "DATE", "REF", "REFERENCE", "AMOUNT", "TOTAL", "TOTALS",
+    "BANK", "BALANCE", "GST", "NET", "GROSS", "MONTH", "NOTES",
+    "COMMENT", "TYPE", "TRANTYPE",
+)
+TOTAL_ROW_WORDS = (
+    "TOTAL", "SUBTOTAL", "GRANDTOTAL", "BALANCEBF", "BROUGHTFORWARD",
+    "合计", "小计",
+)
+CODE_IGNORE = "IGNORE"
+
+HistoryRow = namedtuple(
+    "HistoryRow", "file sheet row layout payee heading code status reason"
+)
+SheetScan = namedtuple("SheetScan", "file sheet layout header_row rows")
+
+
+def _is_heading_char(code):
+    return (
+        48 <= code <= 57                 # 0-9
+        or 65 <= code <= 90              # A-Z
+        or 192 <= code <= 591            # Latin extended, macrons
+        or 880 <= code <= 1279           # Greek, Cyrillic
+        or 12352 <= code <= 12543        # Hiragana, Katakana
+        or 13312 <= code <= 19903        # CJK ext A
+        or 19968 <= code <= 40959        # CJK
+        or 44032 <= code <= 55203        # Hangul
+        or 65296 <= code <= 65305        # full width digits
+        or 65313 <= code <= 65338        # full width A-Z
+    )
+
+
+def norm_heading(text):
+    """Uppercase, keep only letters/digits/CJK - the only heading compare."""
+    text = str(text if text is not None else "").strip().upper()
+    return "".join(ch for ch in text if _is_heading_char(ord(ch)))
+
+
+def _text(value):
+    if value is None:
+        return ""
+    return str(value).strip()
+
+
+def _cell(values, row, column):
+    if row < 1 or column < 1 or row > len(values):
+        return None
+    line = values[row - 1]
+    if column > len(line):
+        return None
+    return line[column - 1]
+
+
+def is_number_value(value):
+    """Mirror IsNumberValue: real numbers only, never text that looks numeric."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _in_words(text, words):
+    norm = norm_heading(text)
+    return bool(norm) and norm in words
+
+
+def is_code_heading(text):
+    return _in_words(text, CODE_HEADING_WORDS)
+
+
+def is_payee_heading(text):
+    return _in_words(text, PAYEE_HEADING_WORDS)
+
+
+def is_bookkeeping_heading(text):
+    return _in_words(text, BOOKKEEPING_HEADING_WORDS)
+
+
+def is_total_row(values, row, last_col):
+    """Mirror IsTotalRow: only the first four cells are checked."""
+    for column in range(1, min(last_col, TOTAL_CHECK_COLUMNS) + 1):
+        if _in_words(_text(_cell(values, row, column)), TOTAL_ROW_WORDS):
+            return True
+    return False
+
+
+def _numeric_columns_below(values, header_row, payee_col, last_row, last_col):
+    bottom = min(header_row + NUMERIC_LOOKAHEAD, last_row)
+    found = 0
+    for column in range(1, last_col + 1):
+        if column == payee_col:
+            continue
+        for row in range(header_row + 1, bottom + 1):
+            if is_number_value(_cell(values, row, column)):
+                found += 1
+                break
+    return found
+
+
+def detect_layout(values, first_row, last_row, last_col):
+    """Return (layout, header_row): "Vertical", "Horizontal" or ("", 0)."""
+    bottom = min(first_row + HEADER_SCAN_ROWS - 1, last_row)
+    for row in range(first_row, bottom + 1):
+        code_col = 0
+        payee_col = 0
+        for column in range(1, last_col + 1):
+            heading = _text(_cell(values, row, column))
+            if code_col == 0 and is_code_heading(heading):
+                code_col = column
+            if payee_col == 0 and is_payee_heading(heading):
+                payee_col = column
+        if code_col > 0:
+            return "Vertical", row
+        if payee_col > 0 and _numeric_columns_below(
+            values, row, payee_col, last_row, last_col
+        ) >= 2:
+            return "Horizontal", row
+    return "", 0
+
+
+def _find_column(values, header_row, last_col, predicate):
+    for column in range(1, last_col + 1):
+        if predicate(_text(_cell(values, header_row, column))):
+            return column
+    return 0
+
+
+def resolve_heading(heading, chart, header_map=None):
+    """Chart code, IGNORE, or "" - exact normalised match only, never a guess."""
+    norm = norm_heading(heading)
+    if not norm:
+        return ""
+    for entry in chart:
+        code, account = entry[0], entry[1]
+        if norm_heading(code) == norm:
+            return str(code)
+        if norm_heading(account) == norm:
+            return str(code)
+    if header_map and norm in header_map:
+        return str(header_map[norm])
+    return ""
+
+
+def _resolved_row(file_label, sheet_name, row_number, layout, payee, heading,
+                  chart, header_map):
+    resolved = resolve_heading(heading, chart, header_map)
+    if resolved == CODE_IGNORE:
+        return HistoryRow(file_label, sheet_name, row_number, layout, payee,
+                          heading, "", "Ignored", "column ignored")
+    if resolved:
+        return HistoryRow(file_label, sheet_name, row_number, layout, payee,
+                          heading, resolved, "Ready", "mapped to " + resolved)
+    return HistoryRow(file_label, sheet_name, row_number, layout, payee,
+                      heading, "", "Needs mapping", "heading is not in the chart")
+
+
+def _skip_row(file_label, sheet_name, row_number, layout, reason):
+    return HistoryRow(file_label, sheet_name, row_number, layout, "", "", "",
+                      "Skipped", reason)
+
+
+def _read_vertical(values, file_label, sheet_name, header_row, last_row,
+                   last_col, chart, header_map):
+    code_col = _find_column(values, header_row, last_col, is_code_heading)
+    payee_col = _find_column(values, header_row, last_col, is_payee_heading)
+    if code_col == 0 or payee_col == 0:
+        return [_skip_row(file_label, sheet_name, header_row, "Vertical",
+                          "no payee or code column")]
+
+    rows = []
+    for row in range(header_row + 1, last_row + 1):
+        payee = _text(_cell(values, row, payee_col))
+        if not payee:
+            rows.append(_skip_row(file_label, sheet_name, row, "Vertical",
+                                  "payee is blank"))
+        elif is_total_row(values, row, last_col):
+            rows.append(_skip_row(file_label, sheet_name, row, "Vertical",
+                                  "total row"))
+        else:
+            code_value = _text(_cell(values, row, code_col))
+            if not code_value:
+                rows.append(_skip_row(file_label, sheet_name, row, "Vertical",
+                                      "code is blank"))
+            else:
+                rows.append(_resolved_row(
+                    file_label, sheet_name, row, "Vertical", payee, code_value,
+                    chart, header_map,
+                ))
+    return rows
+
+
+def _read_horizontal(values, file_label, sheet_name, header_row, last_row,
+                     last_col, chart, header_map):
+    payee_col = _find_column(values, header_row, last_col, is_payee_heading)
+    if payee_col == 0:
+        return [_skip_row(file_label, sheet_name, header_row, "Horizontal",
+                          "no payee column")]
+
+    headings = {
+        column: _text(_cell(values, header_row, column))
+        for column in range(1, last_col + 1)
+    }
+
+    rows = []
+    for row in range(header_row + 1, last_row + 1):
+        payee = _text(_cell(values, row, payee_col))
+        if not payee:
+            rows.append(_skip_row(file_label, sheet_name, row, "Horizontal",
+                                  "payee is blank"))
+            continue
+        if is_total_row(values, row, last_col):
+            rows.append(_skip_row(file_label, sheet_name, row, "Horizontal",
+                                  "total row"))
+            continue
+
+        numeric_count = 0
+        text_count = 0
+        chosen = ""
+        for column in range(1, last_col + 1):
+            if column == payee_col:
+                continue
+            if is_bookkeeping_heading(headings[column]):
+                continue
+            value = _cell(values, row, column)
+            if is_number_value(value):
+                numeric_count += 1
+                chosen = headings[column]
+            elif _text(value):
+                text_count += 1
+
+        if numeric_count == 0:
+            reason = "amount is text" if text_count > 0 else "no amount in an account column"
+            rows.append(_skip_row(file_label, sheet_name, row, "Horizontal", reason))
+        elif numeric_count > 1:
+            rows.append(HistoryRow(
+                file_label, sheet_name, row, "Horizontal", payee, "", "",
+                "Split row", "numbers in 2 or more account columns",
+            ))
+        else:
+            rows.append(_resolved_row(
+                file_label, sheet_name, row, "Horizontal", payee, chosen,
+                chart, header_map,
+            ))
+    return rows
+
+
+def scan_sheet(values, file_label, sheet_name, chart, header_map=None):
+    """Scan one sheet given its cell-value matrix (row 1 first, 1-based access)."""
+    last_row = len(values)
+    last_col = max((len(line) for line in values), default=0)
+    if last_row < 2 or last_col < 2:
+        return SheetScan(
+            file_label, sheet_name, "Skip", 0,
+            [_skip_row(file_label, sheet_name, 0, "Skip",
+                       "no workpaper table found")],
+        )
+
+    last_col = min(last_col, MAX_COLUMNS)
+    layout, header_row = detect_layout(values, 1, last_row, last_col)
+    if header_row == 0:
+        return SheetScan(
+            file_label, sheet_name, "Skip", 0,
+            [_skip_row(file_label, sheet_name, 0, "Skip",
+                       "no workpaper table found")],
+        )
+
+    if layout == "Vertical":
+        rows = _read_vertical(values, file_label, sheet_name, header_row,
+                              last_row, last_col, chart, header_map)
+    else:
+        rows = _read_horizontal(values, file_label, sheet_name, header_row,
+                                last_row, last_col, chart, header_map)
+    return SheetScan(file_label, sheet_name, layout, header_row, rows)
+
+
+def scan_workbook(path, chart, header_map=None):
+    """Read a workbook with openpyxl and scan every sheet, like ScanFile."""
+    import os
+
+    from openpyxl import load_workbook
+
+    file_label = os.path.basename(str(path))
+    wb = load_workbook(str(path), data_only=True)
+    try:
+        scans = []
+        for ws in wb.worksheets:
+            last_row = ws.max_row or 0
+            last_col = min(ws.max_column or 0, MAX_COLUMNS)
+            values = []
+            if last_row and last_col:
+                for row in ws.iter_rows(
+                    min_row=1, max_row=last_row, min_col=1, max_col=last_col
+                ):
+                    values.append([cell.value for cell in row])
+            scans.append(scan_sheet(values, file_label, ws.title, chart, header_map))
+        return scans
+    finally:
+        wb.close()

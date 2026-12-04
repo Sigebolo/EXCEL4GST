@@ -9,7 +9,7 @@ Private Const SHAPE_PREFIX As String = "btnGSTW_"
 Private Const SHAPE_ROUNDED As Long = 5       ' msoShapeRoundedRectangle
 Private Const SHAPE_NO_FILL_LINE As Long = 0  ' msoFalse
 
-Public Sub EnsureButtons()
+Public Sub EnsureButtons(Optional ByVal sheetName As String = "")
     Dim ws As Worksheet
     Dim i As Long
     Dim spec As Variant
@@ -18,8 +18,17 @@ Public Sub EnsureButtons()
     Dim buttonWidth As Double
     Dim buttonHeight As Double
     Dim rowsWithButtons As Variant
+    Dim target As String
 
-    Set ws = RequireSheet(SHEET_HOME)
+    If Len(sheetName) = 0 Then target = SHEET_HOME Else target = sheetName
+    Select Case target
+        Case SHEET_HOME
+            Set ws = RequireSheet(SHEET_HOME)
+        Case SHEET_HISTORY
+            Set ws = RequireSheet(SHEET_HISTORY)
+        Case Else
+            Exit Sub
+    End Select
 
     ' Remove only our own shapes; never touch anything the user drew.
     For i = ws.Shapes.Count To 1 Step -1
@@ -28,13 +37,21 @@ Public Sub EnsureButtons()
         End If
     Next i
 
-    rowsWithButtons = Array(12, 14, 16, 18, 20, 22, 24, 26, 28)
+    Select Case ws.Name
+        Case SHEET_HOME
+            rowsWithButtons = Array(12, 14, 16, 18, 20, 22, 24, 26, 28, 30)
+        Case SHEET_HISTORY
+            rowsWithButtons = Array(4, 6)
+        Case Else
+            Exit Sub
+    End Select
+
     For i = LBound(rowsWithButtons) To UBound(rowsWithButtons)
         ws.Rows(rowsWithButtons(i)).RowHeight = 24
-        If rowsWithButtons(i) < 28 Then ws.Rows(rowsWithButtons(i) + 1).RowHeight = 8
+        If i < UBound(rowsWithButtons) Then ws.Rows(rowsWithButtons(i) + 1).RowHeight = 8
     Next i
 
-    spec = Actions()
+    spec = Actions(ws)
     For i = LBound(spec) To UBound(spec)
         Set topCell = ws.Range("B" & CStr(rowsWithButtons(i)))
         buttonWidth = ws.Range("B" & CStr(rowsWithButtons(i)) & ":E" & CStr(rowsWithButtons(i))).Width - 6
@@ -43,7 +60,12 @@ Public Sub EnsureButtons()
         Set shp = ws.Shapes.AddShape(SHAPE_ROUNDED, topCell.Left, topCell.Top - 1, buttonWidth, buttonHeight)
         shp.Name = SHAPE_PREFIX & Format$(i + 1, "00")
         shp.Fill.ForeColor.RGB = RGB(15, 118, 110)
-        If i >= 4 Then shp.Fill.ForeColor.RGB = RGB(71, 85, 105)
+        Select Case CStr(spec(i)(0))
+            Case "Run steps 2-4", "Mark selected rows as reviewed", _
+                 "Learn from this workpaper", "Clear the API key from this workbook", _
+                 "Recalculate"
+                shp.Fill.ForeColor.RGB = RGB(71, 85, 105)
+        End Select
         shp.Line.Visible = SHAPE_NO_FILL_LINE
         shp.Shadow.Visible = SHAPE_NO_FILL_LINE
         shp.OnAction = CStr(spec(i)(1))
@@ -64,12 +86,21 @@ Public Sub EnsureButtons()
 End Sub
 
 ' Rows of (caption, macro) kept in one place so the buttons and the Guide
-' cannot drift apart.
-Private Function Actions() As Variant
+' cannot drift apart. Home and History each get their own set.
+Private Function Actions(ByVal ws As Worksheet) As Variant
+    Select Case ws.Name
+        Case SHEET_HISTORY
+            Actions = Array( _
+                Array("Scan again", "GSTW_HistoryScanAgain"), _
+                Array("Finish", "GSTW_HistoryFinish"))
+            Exit Function
+    End Select
+
     Actions = Array( _
+        Array("0   Eat old workpapers", "GSTW_EatOldWorkpapers"), _
         Array("1   Import bank file", "GSTW_ImportBankFile"), _
         Array("2   Auto-code with rules", "GSTW_AutoCode"), _
-        Array("3   Code the rest with the LLM", "GSTW_LLMCode"), _
+        Array("3   Code the rest with the AI", "GSTW_LLMCode"), _
         Array("4   Build workpaper and checks", "GSTW_BuildWorkpaper"), _
         Array("Run steps 2-4", "GSTW_RunAll"), _
         Array("Mark selected rows as reviewed", "GSTW_MarkReviewed"), _
@@ -97,14 +128,75 @@ Public Sub RefreshStatus()
     On Error GoTo 0
 End Sub
 
-Public Sub ReportError(ByVal step As String, ByVal message As String)
+Public Sub ReportError(ByVal step As String, ByVal message As String, _
+                       Optional ByVal auditDetail As String = "")
+    Dim shown As String
+    Dim logged As String
+
     SayDone
-    AuditLog "ERROR " & step, message
-    MsgBox "The workbook stopped at: " & step & vbCrLf & vbCrLf & _
-           message & vbCrLf & vbCrLf & _
-           "Nothing was posted and the bank data is unchanged. Fix the message, then run the step again.", _
+    shown = PlainMessage(message)
+    If Len(auditDetail) > 0 Then
+        logged = auditDetail
+    Else
+        logged = message
+    End If
+    AuditLog "ERROR " & step, logged
+    MsgBox "The workbook stopped at: " & step & "." & vbCrLf & _
+           shown & vbCrLf & vbCrLf & _
+           DataNoteFor(step) & vbCrLf & vbCrLf & _
+           "Fix the problem above, then run the step again.", _
            vbExclamation, "GST workpaper"
 End Sub
+
+' What the failed step may have written must be told truthfully, per step, so
+' the accountant knows whether pressing the button again is safe. Finish saves
+' Memory before its sheet updates, so it can leave learned rows behind; a
+' blanket "nothing changed" would be a lie after that point.
+Private Function DataNoteFor(ByVal step As String) As String
+    If InStr(1, step, "Finish", vbTextCompare) > 0 Then
+        DataNoteFor = "Memory may already hold newly learned rows and some " & _
+                      "History rows may have been written. Check the Audit sheet. " & _
+                      "Finishing again is safe: a file is never learned twice."
+    ElseIf InStr(1, step, "Import", vbTextCompare) > 0 Then
+        DataNoteFor = "Bank lines added before the stop stay on the Bank sheet. Before importing " & _
+                      "again, check 'Bank total agrees with the coding total' on the Checks sheet."
+    ElseIf InStr(1, step, "LLM", vbTextCompare) > 0 Or InStr(1, step, "Auto-code", vbTextCompare) > 0 Then
+        DataNoteFor = "Codes already written are kept and the rest stay uncoded. " & _
+                      "It is safe to run the step again."
+    ElseIf InStr(1, step, "Build", vbTextCompare) > 0 Or InStr(1, step, "Recalc", vbTextCompare) > 0 Then
+        DataNoteFor = "Your coding was not changed. It is safe to run the step again."
+    Else
+        DataNoteFor = "Some rows may have been written; check the Audit sheet."
+    End If
+End Function
+
+' Keep internal routine names out of the popup. The audit log still gets the
+' full text, so a reviewer can trace exactly which helper failed.
+Private Function PlainMessage(ByVal message As String) As String
+    Dim text As String
+
+    text = message
+    text = StripPrefix(text, "ApplyMappingList: ")
+    text = StripPrefix(text, "RequireTbl: ")
+    text = StripPrefix(text, "RequireCol: ")
+    text = StripPrefix(text, "modGSTW_Table: ")
+    text = StripPrefix(text, "modGSTW_Import: ")
+    text = StripPrefix(text, "modGSTW_LLM: ")
+    text = StripPrefix(text, "modGSTW_Table ")
+    text = StripPrefix(text, "modGSTW_Import ")
+    text = StripPrefix(text, "modGSTW_LLM ")
+    PlainMessage = text
+End Function
+
+Private Function StripPrefix(ByVal text As String, ByVal prefix As String) As String
+    If Len(text) >= Len(prefix) Then
+        If StrComp(Left$(text, Len(prefix)), prefix, vbTextCompare) = 0 Then
+            StripPrefix = Mid$(text, Len(prefix) + 1)
+            Exit Function
+        End If
+    End If
+    StripPrefix = text
+End Function
 
 Public Function Confirm(ByVal message As String, Optional ByVal title As String = "GST workpaper") As Boolean
     Confirm = (MsgBox(message, vbQuestion + vbYesNo, title) = vbYes)

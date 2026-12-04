@@ -27,6 +27,8 @@ Thumbs.db
 dist/
 .pytest_cache/
 *.xlsm
+.tmp-run/
+.tmp-excel/
 
 # NOTE: /.kiro must NEVER be added here. Kiroween requires the /.kiro
 # directory at the repo root and disqualifies submissions that hide it.
