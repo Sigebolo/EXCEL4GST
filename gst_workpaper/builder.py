@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 from openpyxl import Workbook
+from openpyxl.drawing.image import Image as XLImage
 from openpyxl.formatting.rule import CellIsRule, FormulaRule
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
@@ -428,6 +429,7 @@ def _home_sheet(wb: Workbook) -> None:
     for offset, line in enumerate(lines, start=34):
         cell = ws.cell(row=offset, column=2, value=line)
         cell.font = BODY_FONT if line[:1].isdigit() else NOTE_FONT
+    _brand(ws, logo_anchor="H2", credit_row=46)
     ws.sheet_view.zoomScale = 110
 
 
@@ -1003,6 +1005,27 @@ def _guide_sheet(wb: Workbook) -> None:
         text.alignment = Alignment(wrap_text=True, vertical="top")
         ws.row_dimensions[row].height = 32 + 14 * body.count("\n")
         row += 2
+
+
+# Publisher credit. The logo ships beside the package; a missing file only
+# drops the picture, never the credit line.
+BRAND_NAME = "Mengma AI Labs"
+BRAND_URL = "https://www.mengmaailabs.com"
+BRAND_LOGO = Path(__file__).resolve().parent / "assets" / "mengma_logo.png"
+
+
+def _brand(ws, logo_anchor: str, credit_row: int) -> None:
+    if BRAND_LOGO.exists():
+        img = XLImage(str(BRAND_LOGO))
+        scale = 64 / img.height
+        img.height, img.width = 64, int(img.width * scale)
+        ws.add_image(img, logo_anchor)
+    cell = ws.cell(row=credit_row, column=2,
+                   value=f"EXCEL4GST - open source (Apache-2.0) - built by {BRAND_NAME}")
+    cell.font = NOTE_FONT
+    link = ws.cell(row=credit_row + 1, column=2, value=BRAND_URL)
+    link.hyperlink = BRAND_URL
+    link.font = Font(name="Segoe UI", size=9, color=ACCENT, underline="single")
 
 
 def build_workbook(
