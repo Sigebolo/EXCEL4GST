@@ -33,6 +33,8 @@ Private Sub Workbook_SheetChange(ByVal Sh As Object, ByVal Target As Range)
     Dim hit As Range
     Dim codeCell As Range
     Dim rowIndex As Long
+    Dim errNumber As Long
+    Dim errDetail As String
 
     On Error GoTo CleanFail
 
@@ -66,17 +68,20 @@ Private Sub Workbook_SheetChange(ByVal Sh As Object, ByVal Target As Range)
         rowIndex = codeCell.Row - data.Row + 1
         If Len(Trim$(CStr(data.Cells(rowIndex, txCol).Value & ""))) > 0 Then
             If Len(Trim$(CStr(codeCell.Value & ""))) > 0 Then
+                ' Keep the typed code as text before any marking write can
+                ' fail, so an interrupted event never reintroduces a numeric
+                ' reinterpretation of what the person entered.
+                codeCell.NumberFormat = "@"
+                If IsNumeric(codeCell.Value) Then codeCell.Value = CStr(codeCell.Value)
                 If methodCol > 0 Then data.Cells(rowIndex, methodCol).Value = "Manual"
                 If statusCol > 0 Then data.Cells(rowIndex, statusCol).Value = "Coded"
-                If reviewedByCol > 0 Then data.Cells(rowIndex, reviewedByCol).Value = Application.UserName
+                If reviewedByCol > 0 Then data.Cells(rowIndex, reviewedByCol).Value = CurrentUser()
                 If reviewedAtCol > 0 Then
                     With data.Cells(rowIndex, reviewedAtCol)
                         .Value = Now
                         .NumberFormat = "yyyy-mm-dd hh:mm"
                     End With
                 End If
-                codeCell.NumberFormat = "@"
-                If IsNumeric(codeCell.Value) Then codeCell.Value = CStr(codeCell.Value)
             End If
         End If
     Next codeCell
@@ -86,5 +91,12 @@ CleanExit:
     Exit Sub
 
 CleanFail:
+    ' A change event must not block or recurse, so no modal dialog is shown.
+    ' Capture the error first, then leave the failure as evidence in the audit
+    ' log while events are switched back on.
+    errNumber = Err.Number
+    errDetail = Err.Description
+    Application.EnableEvents = True
+    AuditLog "ERROR Change handler", CStr(errNumber) & ": " & errDetail
     Resume CleanExit
 End Sub

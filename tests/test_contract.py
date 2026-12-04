@@ -818,6 +818,38 @@ def test_auto_and_llm_coders_never_recode_a_manual_or_reviewed_row():
         assert reviewed.search(source), "Reviewed By is not protected"
 
 
+def test_change_handler_failure_is_audited_and_restores_events():
+    """A failed marking must leave evidence, not vanish: capture the error
+    before anything clears it, restore events, and write an ERROR audit row.
+    A change event must never raise a modal box (it can recurse or block)."""
+    cls = (kit.VBA_DIR / "ThisWorkbook.cls").read_text(encoding="utf-8")
+    proc = _vba_proc(cls, "Private Sub Workbook_SheetChange(", "\nEnd Sub")
+
+    fail = proc[proc.index("CleanFail:"):]
+    number_at = fail.index("errNumber = Err.Number")
+    detail_at = fail.index("errDetail = Err.Description")
+    events_at = fail.index("Application.EnableEvents = True")
+    audit_at = fail.index('AuditLog "ERROR Change handler"')
+    assert number_at < detail_at < events_at < audit_at
+    assert 'CStr(errNumber) & ": " & errDetail' in fail
+    assert "MsgBox" not in fail
+
+
+def test_change_handler_preserves_typed_code_before_marking_a_row():
+    """The person's code becomes text before any marking write, so a later
+    failure cannot leave it open to numeric coercion; Reviewed By uses the same
+    identity as MarkReviewed and the audit log."""
+    cls = (kit.VBA_DIR / "ThisWorkbook.cls").read_text(encoding="utf-8")
+    proc = _vba_proc(cls, "Private Sub Workbook_SheetChange(", "\nEnd Sub")
+
+    text_at = proc.index('codeCell.NumberFormat = "@"')
+    coerce_at = proc.index("If IsNumeric(codeCell.Value) Then codeCell.Value = CStr(codeCell.Value)")
+    method_at = proc.index('data.Cells(rowIndex, methodCol).Value = "Manual"')
+    assert text_at < coerce_at < method_at
+    assert "Application.UserName" not in proc
+    assert 'data.Cells(rowIndex, reviewedByCol).Value = CurrentUser()' in proc
+
+
 def test_macro_written_codes_are_stored_as_text():
     table = (kit.VBA_DIR / "modGSTW_Table.bas").read_text(encoding="utf-8")
     rules = (kit.VBA_DIR / "modGSTW_Rules.bas").read_text(encoding="utf-8")
