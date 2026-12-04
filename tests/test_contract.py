@@ -840,6 +840,40 @@ def test_finish_learns_history_rows_into_memory_once_per_file():
     assert "Headings answered on the mapping list: " in text
 
 
+def _vba_proc(text, marker, ender):
+    start = text.index(marker)
+    return text[start:text.index(ender, start)]
+
+
+def test_finish_twice_leaves_memory_and_audit_unchanged():
+    """R5.5: a second Finish on the same file must neither touch Memory nor
+    add another audit row, and a mapping failure must stop Finish instead of
+    looking like 'everything is mapped'."""
+    text = (kit.VBA_DIR / "modGSTW_History.bas").read_text(encoding="utf-8")
+
+    # Re-learned rows are the only ones counted: the increment sits inside
+    # the guard that skips files the audit row already marks as imported.
+    learn = _vba_proc(text, "Private Function LearnHistory(", "\nEnd Function")
+    guard = learn.index('If Not CBool(stat("imported")) Then')
+    block = learn[guard:learn.index("\n                End If", guard)]
+    assert "RememberHistory(payee, code, fileLabel)" in block
+    assert 'stat("learned") = CLng(stat("learned")) + 1' in block
+
+    # The audit row is the import marker, so only newly learned files get one.
+    audit = _vba_proc(text, "Private Sub AuditHistory(", "\nEnd Sub")
+    assert audit.index('If Not CBool(stat("imported")) Then') < \
+        audit.index('AuditLog "History file"')
+
+    # A mapping error reaches FinishHistory instead of returning 0: the
+    # message is kept, events and the re-entry guard are restored first.
+    apply = _vba_proc(text, "Private Function ApplyMappingList()", "\nEnd Function")
+    assert apply.index("failMessage = ") < apply.index("Err.Clear")
+    assert apply.index("Application.EnableEvents = prevEvents") < \
+        apply.index('Err.Raise vbObjectError + 7001, "ApplyMappingList", failMessage')
+    assert apply.index("inMappingApply = False") < \
+        apply.index('Err.Raise vbObjectError + 7001, "ApplyMappingList", failMessage')
+
+
 def test_guide_starts_with_the_old_workpapers_note(workbook):
     guide = workbook[builder.GUIDE]
     values = [guide.cell(row=r, column=2).value for r in range(1, 12)]

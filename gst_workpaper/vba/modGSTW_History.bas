@@ -200,6 +200,9 @@ Private Function LearnHistory(ByVal stats As Object, ByRef merged As Long, _
                 code = CellText(history, i, "Code")
                 NoteCode stat, payee, code
 
+                ' Rows of a file the audit row already marks as imported are
+                ' re-read, not re-learned: neither the per-file count nor the
+                ' memory may move on a second Finish (R5.5).
                 If Not CBool(stat("imported")) Then
                     outcome = RememberHistory(payee, code, fileLabel)
                     If outcome = 1 Then
@@ -207,8 +210,8 @@ Private Function LearnHistory(ByVal stats As Object, ByRef merged As Long, _
                     ElseIf outcome = 2 Then
                         merged = merged + 1
                     End If
+                    stat("learned") = CLng(stat("learned")) + 1
                 End If
-                stat("learned") = CLng(stat("learned")) + 1
             Else
                 NoteSkip stat, CellText(history, i, "Reason")
             End If
@@ -1118,6 +1121,7 @@ Private Function ApplyMappingList() As Long
     Dim statusText As String
     Dim changed As Boolean
     Dim prevEvents As Boolean
+    Dim failMessage As String
 
     If inMappingApply Then Exit Function
     inMappingApply = True
@@ -1174,12 +1178,18 @@ Private Function ApplyMappingList() As Long
     GoTo Done
 
 Fail:
-    ' A mapping error must not leave events off or the guard stuck on.
+    ' A mapping error must stop Finish, never look like "all mapped": keep
+    ' the message, restore the world, then hand the error to the caller.
+    failMessage = "ApplyMappingList: " & Err.Description
     Err.Clear
 
 Done:
     Application.EnableEvents = prevEvents
     inMappingApply = False
+    If Len(failMessage) > 0 Then
+        On Error GoTo 0
+        Err.Raise vbObjectError + 7001, "ApplyMappingList", failMessage
+    End If
 End Function
 
 ' "310 Accounting fees" -> "310"; "NEW - Add as new account" -> "NEW";
