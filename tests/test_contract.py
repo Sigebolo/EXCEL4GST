@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 from openpyxl import load_workbook
-from openpyxl.utils import column_index_from_string
+from openpyxl.utils import column_index_from_string, range_boundaries
 
 from gst_workpaper import builder, kit
 
@@ -78,6 +78,25 @@ def test_config_names_and_boxes_are_defined(workbook):
 def _named_cell(workbook, name):
     sheet, cell = workbook.defined_names[name].attr_text.split("!")
     return workbook[sheet.strip("'")][cell.replace("$", "")]
+
+
+def _list_validations(ws, formula1):
+    """The list dropdowns on a sheet whose source is exactly this formula."""
+    return [dv for dv in ws.data_validations.dataValidation
+            if dv.type == "list" and (dv.formula1 or "") == formula1]
+
+
+def _single_range_bounds(dv):
+    """Bounds of a dropdown that must apply to exactly one rectangular range."""
+    text = str(dv.sqref)
+    assert "," not in text, f"dropdown covers more than one range: {text}"
+    return range_boundaries(text)
+
+
+def _table_header_row(table):
+    match = re.match(r"([A-Z]+)(\d+):([A-Z]+)(\d+)", table.ref)
+    assert match, table.ref
+    return int(match.group(2))
 
 
 def test_client_and_period_land_in_their_named_cells(workbook):
@@ -284,6 +303,45 @@ def test_coa_judgement_is_the_last_column_with_a_blank_or_y_dropdown(workbook):
     ]
     assert judgement_dv, "COA has no Y/blank dropdown for Judgement"
     assert judgement_dv[0].allow_blank is True
+
+
+def test_coa_type_dropdown_offers_only_the_known_account_types(workbook):
+    ws = workbook[builder.COA]
+    formula = '"' + ",".join(builder.ACCOUNT_TYPES) + '"'
+    matches = _list_validations(ws, formula)
+    assert len(matches) == 1, "COA Type has no exact account-type dropdown"
+    dv = matches[0]
+
+    type_col = builder.COA_COLS.index("Type") + 1
+    min_col, min_row, max_col, _max_row = _single_range_bounds(dv)
+    assert (min_col, max_col) == (type_col, type_col), "Type dropdown is not on the Type column"
+    assert min_row == 4  # first data row, directly under the header
+    assert dv.allow_blank is True
+
+    options = dv.formula1.strip('"').split(",")
+    assert options == list(builder.ACCOUNT_TYPES)
+    # Negative: a GST treatment is not a valid account type.
+    assert "Standard 50%" not in options
+
+
+def test_coa_gst_treatment_dropdown_offers_only_the_known_treatments(workbook):
+    ws = workbook[builder.COA]
+    formula = '"' + ",".join(builder.GST_TREATMENTS) + '"'
+    matches = _list_validations(ws, formula)
+    assert len(matches) == 1, "COA GST Treatment has no exact treatment dropdown"
+    dv = matches[0]
+
+    treatment_col = builder.COA_COLS.index("GST Treatment") + 1
+    min_col, min_row, max_col, _max_row = _single_range_bounds(dv)
+    assert (min_col, max_col) == (treatment_col, treatment_col), (
+        "GST Treatment dropdown is not on the GST Treatment column")
+    assert min_row == 4
+    assert dv.allow_blank is True
+
+    options = dv.formula1.strip('"').split(",")
+    assert options == list(builder.GST_TREATMENTS)
+    # Negative: an account type is not a valid GST treatment.
+    assert "Income" not in options
 
 
 def test_default_judgement_accounts(workbook):
@@ -1117,6 +1175,65 @@ def test_history_dropdowns_and_green_code_input(workbook):
     assert heading_cell.fill.fgColor.rgb != builder.ACCENT_FILL.fgColor.rgb
 
 
+def test_history_layout_dropdown_is_limited_to_the_layout_column(workbook):
+    ws = workbook[builder.HISTORY]
+    matches = _list_validations(ws, '"Vertical,Horizontal,Skip"')
+    assert len(matches) == 1, "History Layout dropdown missing or duplicated"
+    dv = matches[0]
+
+    header_row = _table_header_row(ws.tables[builder.T_HISTORY])
+    layout_col = builder.HISTORY_COLS.index("Layout") + 1
+    code_col = builder.HISTORY_COLS.index("Code") + 1
+    min_col, min_row, max_col, max_row = _single_range_bounds(dv)
+    assert (min_col, max_col) == (layout_col, layout_col), (
+        "Layout dropdown is not on the Layout column")
+    assert min_row == header_row + 1
+    assert max_row >= header_row + 1
+    assert dv.allow_blank is True
+
+    # Negative: an unknown layout is not offered, and the dropdown does not
+    # cover the Code column where the chart/IGNORE list belongs.
+    assert dv.formula1.strip('"').split(",") == ["Vertical", "Horizontal", "Skip"]
+    assert "Sideways" not in dv.formula1
+    assert (min_col, max_col) != (code_col, code_col)
+
+
+def test_history_new_type_and_gst_dropdowns_offer_exact_lists(workbook):
+    ws = workbook[builder.HISTORY]
+    map_start = 11
+    type_col = map_start + builder.HEADERMAP_COLS.index("New Type")
+    gst_col = map_start + builder.HEADERMAP_COLS.index("New GST")
+    header_row = _table_header_row(ws.tables[builder.T_HEADERMAP])
+
+    type_matches = _list_validations(
+        ws, '"' + ",".join(builder.ACCOUNT_TYPES) + '"')
+    assert len(type_matches) == 1, "HeaderMap New Type has no exact dropdown"
+    type_dv = type_matches[0]
+    min_col, min_row, max_col, _max_row = _single_range_bounds(type_dv)
+    assert (min_col, max_col) == (type_col, type_col), (
+        "New Type dropdown is not on the New Type column")
+    assert min_row == header_row + 1
+    assert type_dv.allow_blank is True
+    assert type_dv.formula1.strip('"').split(",") == list(builder.ACCOUNT_TYPES)
+    # Negative: a GST treatment is not a valid New Type.
+    assert "Standard 50%" not in type_dv.formula1
+
+    gst_matches = _list_validations(
+        ws, '"' + ",".join(builder.GST_TREATMENTS) + '"')
+    assert len(gst_matches) == 1, "HeaderMap New GST has no exact dropdown"
+    gst_dv = gst_matches[0]
+    min_col, min_row, max_col, _max_row = _single_range_bounds(gst_dv)
+    assert (min_col, max_col) == (gst_col, gst_col), (
+        "New GST dropdown is not on the New GST column")
+    assert min_row == header_row + 1
+    assert gst_dv.allow_blank is True
+    assert gst_dv.formula1.strip('"').split(",") == list(builder.GST_TREATMENTS)
+    # Negative: an account type is not a valid New GST, and the two lists are
+    # not swapped between the columns.
+    assert "Income" not in gst_dv.formula1
+    assert type_col != gst_col
+
+
 def test_history_code_helper_offers_labels_ignore_and_new_account(workbook):
     ws = workbook[builder.HISTORY]
     ref = workbook.defined_names[builder.HEADER_MAP_CODES].attr_text
@@ -1172,6 +1289,42 @@ def test_setup_has_the_header_map_file_setting(workbook):
     assert setup.cell(row=cell.row, column=cell.column - 1).value == "Header map file"
     memory = _named_cell(workbook, "Cfg_MemoryPath")
     assert cell.row == memory.row + 1
+
+
+def test_setup_date_order_dropdown_offers_only_dmy_mdy_auto(workbook):
+    setup = workbook[builder.SETUP]
+    matches = _list_validations(setup, '"DMY,MDY,Auto"')
+    assert len(matches) == 1, "Setup Date order has no DMY/MDY/Auto dropdown"
+    dv = matches[0]
+
+    target = _named_cell(workbook, "Cfg_DateOrder")
+    assert target.value == "DMY"
+    assert _single_range_bounds(dv) == (
+        target.column, target.row, target.column, target.row), (
+        "Date order dropdown is not on the Cfg_DateOrder cell")
+    assert dv.allow_blank is False
+
+    # Negative: a date order outside the three supported values is refused.
+    assert dv.formula1.strip('"').split(",") == ["DMY", "MDY", "Auto"]
+    assert "YMD" not in dv.formula1
+
+
+def test_setup_learn_automatically_dropdown_offers_y_or_n_only(workbook):
+    setup = workbook[builder.SETUP]
+    matches = _list_validations(setup, '"Y,N"')
+    assert len(matches) == 1, "Setup Learn automatically has no Y/N dropdown"
+    dv = matches[0]
+
+    target = _named_cell(workbook, "Cfg_LearnAuto")
+    assert target.value == "Y"
+    assert _single_range_bounds(dv) == (
+        target.column, target.row, target.column, target.row), (
+        "Learn automatically dropdown is not on the Cfg_LearnAuto cell")
+    assert dv.allow_blank is False
+
+    # Negative: anything other than Y or N is refused (and blank is refused).
+    assert dv.formula1.strip('"').split(",") == ["Y", "N"]
+    assert "Maybe" not in dv.formula1
 
 
 def test_home_has_eat_old_workpapers_above_step_one():
