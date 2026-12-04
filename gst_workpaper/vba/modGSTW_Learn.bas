@@ -122,6 +122,24 @@ Public Function LearnedCode(ByVal signature As String, ByVal amount As Double, _
     Dim secondWeight As Double
     Dim bestTrust As Long
     Dim entry As Variant
+    Dim matches As Object
+    Dim rowKey As String
+    Dim matchType As Long
+    Dim compactKey As String
+    Dim compactSig As String
+    Dim bestLen As Long
+    Dim bestKey As String
+    Dim anyExact As Boolean
+    Dim useCode1 As String
+    Dim useCode2 As String
+    Dim useTop1 As Double
+    Dim useTop2 As Double
+    Dim useWeight1 As Double
+    Dim useWeight2 As Double
+    Dim useValue As Double
+    Dim weightValue As Double
+    Dim label1 As String
+    Dim label2 As String
 
     confidence = 0
     reason = ""
@@ -137,38 +155,80 @@ Public Function LearnedCode(ByVal signature As String, ByVal amount As Double, _
     Set trustSeen = CreateObject("Scripting.Dictionary")
     Set exactSeen = CreateObject("Scripting.Dictionary")
     Set lastSeen = CreateObject("Scripting.Dictionary")
+    Set matches = CreateObject("Scripting.Dictionary")
+    compactSig = Replace(key, " ", "")
 
     For i = 1 To DataRows(lo)
-        If UCase$(CellText(lo, i, "Key")) = key Then
-            code = CellText(lo, i, "Code")
-            If Len(code) > 0 Then
-                amountText = CellText(lo, i, "Amount")
-                exact = False
-                If Len(amountText) > 0 Then
-                    exact = (Abs(Val(Replace(amountText, ",", ".")) - amount) <= AMOUNT_TOLERANCE)
+        rowKey = UCase$(Trim$(CellText(lo, i, "Key")))
+        If Len(rowKey) > 0 Then
+            matchType = 0
+            If rowKey = key Then
+                matchType = 1
+            ElseIf Len(key) > Len(rowKey) Then
+                If Left$(key, Len(rowKey) + 1) = rowKey & " " Then
+                    If WordCount(rowKey) >= 2 Then matchType = 2
                 End If
+            End If
+            If matchType = 0 Then
+                compactKey = Replace(rowKey, " ", "")
+                If Len(compactKey) >= 6 Then
+                    If Left$(compactSig, Len(compactKey)) = compactKey Then matchType = 3
+                End If
+            End If
 
-                ' Every remembered row is a payee-level hint; an exact amount is
-                ' a much stronger one. A blank Amount was entered by hand and
-                ' covers the payee whatever the amount.
-                weight = (1 + CellNum(lo, i, "Trust"))
-                If exact Then weight = weight * 3
+            If matchType > 0 Then
+                matches(i) = matchType
+                If matchType = 1 Then
+                    anyExact = True
+                Else
+                    compactKey = Replace(rowKey, " ", "")
+                    If Len(compactKey) > bestLen Then
+                        bestLen = Len(compactKey)
+                        bestKey = rowKey
+                    End If
+                End If
+            End If
+        End If
+    Next i
 
-                If Not weights.Exists(code) Then
-                    weights(code) = 0
-                    usesTotal(code) = 0
-                    trustSeen(code) = 0
-                    exactSeen(code) = False
-                    lastSeen(code) = ""
-                End If
-                weights(code) = weights(code) + weight
-                usesTotal(code) = usesTotal(code) + CellNum(lo, i, "Uses")
-                If exact Then exactSeen(code) = True
-                If CellNum(lo, i, "Trust") > trustSeen(code) Then
-                    trustSeen(code) = CLng(CellNum(lo, i, "Trust"))
-                End If
-                If StrComp(CellText(lo, i, "Last Seen"), CStr(lastSeen(code)), vbTextCompare) > 0 Then
-                    lastSeen(code) = CellText(lo, i, "Last Seen")
+    If matches.Count = 0 Then Exit Function
+
+    For i = 1 To DataRows(lo)
+        If matches.Exists(i) Then
+            matchType = CLng(matches(i))
+            If (anyExact And matchType = 1) Or _
+               (Not anyExact And matchType > 1 And _
+                Len(Replace(UCase$(Trim$(CellText(lo, i, "Key"))), " ", "")) = bestLen) Then
+                code = CellText(lo, i, "Code")
+                If Len(code) > 0 Then
+                    amountText = CellText(lo, i, "Amount")
+                    exact = False
+                    If Len(amountText) > 0 Then
+                        exact = (Abs(Val(Replace(amountText, ",", ".")) - amount) <= AMOUNT_TOLERANCE)
+                    End If
+
+                    ' Every remembered row is a payee-level hint; an exact amount is
+                    ' a much stronger one. A blank Amount was entered by hand and
+                    ' covers the payee whatever the amount.
+                    weight = (1 + CellNum(lo, i, "Trust"))
+                    If exact Then weight = weight * 3
+
+                    If Not weights.Exists(code) Then
+                        weights(code) = 0
+                        usesTotal(code) = 0
+                        trustSeen(code) = 0
+                        exactSeen(code) = False
+                        lastSeen(code) = ""
+                    End If
+                    weights(code) = weights(code) + weight
+                    usesTotal(code) = usesTotal(code) + CellNum(lo, i, "Uses")
+                    If exact Then exactSeen(code) = True
+                    If CellNum(lo, i, "Trust") > trustSeen(code) Then
+                        trustSeen(code) = CLng(CellNum(lo, i, "Trust"))
+                    End If
+                    If StrComp(CellText(lo, i, "Last Seen"), CStr(lastSeen(code)), vbTextCompare) > 0 Then
+                        lastSeen(code) = CellText(lo, i, "Last Seen")
+                    End If
                 End If
             End If
         End If
@@ -189,10 +249,38 @@ Public Function LearnedCode(ByVal signature As String, ByVal amount As Double, _
     If topWeight <= 0 Then Exit Function
 
     If secondWeight > 0 And topWeight < secondWeight * 1.5 Then
-        LearnedCode = topCode
+        useTop1 = -1
+        useTop2 = -1
+        useWeight1 = -1
+        useWeight2 = -1
+        For Each entry In usesTotal.Keys
+            useValue = CDbl(usesTotal(entry))
+            weightValue = CDbl(weights(entry))
+            If Len(useCode1) = 0 Or useValue > useTop1 Or _
+               (useValue = useTop1 And weightValue > useWeight1) Then
+                useCode2 = useCode1
+                useTop2 = useTop1
+                useWeight2 = useWeight1
+                useCode1 = CStr(entry)
+                useTop1 = useValue
+                useWeight1 = weightValue
+            ElseIf Len(useCode2) = 0 Or useValue > useTop2 Or _
+                   (useValue = useTop2 And weightValue > useWeight2) Then
+                useCode2 = CStr(entry)
+                useTop2 = useValue
+                useWeight2 = weightValue
+            End If
+        Next entry
+
+        label1 = useCode1
+        label2 = useCode2
+        If Len(ChartAccountName(useCode1)) > 0 Then label1 = label1 & " " & ChartAccountName(useCode1)
+        If Len(ChartAccountName(useCode2)) > 0 Then label2 = label2 & " " & ChartAccountName(useCode2)
+
+        LearnedCode = useCode1
         confidence = 0.5
-        reason = "Remembered codes disagree for this payee (" & topCode & " and " & secondCode & _
-                 ") - choose the right one"
+        reason = "Choose: " & label1 & " (" & CStr(CLng(useTop1)) & ChrW$(&HD7) & ") or " & _
+                 label2 & " (" & CStr(CLng(useTop2)) & ChrW$(&HD7) & ")"
         Exit Function
     End If
 
@@ -210,6 +298,33 @@ Public Function LearnedCode(ByVal signature As String, ByVal amount As Double, _
         reason = reason & " for this payee - check the amount"
     End If
     If Len(CStr(lastSeen(topCode))) > 0 Then reason = reason & ", last " & CStr(lastSeen(topCode))
+    If Not anyExact And Len(bestKey) > 0 Then reason = reason & " (matched '" & bestKey & "')"
+End Function
+
+Private Function WordCount(ByVal text As String) As Long
+    Dim parts() As String
+    Dim i As Long
+    Dim count As Long
+
+    parts = Split(Trim$(text), " ")
+    For i = LBound(parts) To UBound(parts)
+        If Len(parts(i)) > 0 Then count = count + 1
+    Next i
+    WordCount = count
+End Function
+
+Private Function ChartAccountName(ByVal code As String) As String
+    Dim coa As ListObject
+    Dim i As Long
+
+    Set coa = Tbl(T_COA)
+    If coa Is Nothing Then Exit Function
+    For i = 1 To DataRows(coa)
+        If StrComp(CellText(coa, i, "Code"), code, vbTextCompare) = 0 Then
+            ChartAccountName = CellText(coa, i, "Account")
+            Exit Function
+        End If
+    Next i
 End Function
 
 ' --- Memory file ---------------------------------------------------------

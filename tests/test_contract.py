@@ -435,6 +435,50 @@ def test_number_formats_are_formats_not_help_text(tmp_path):
     codes = re.findall(r'formatCode="([^"]*)"', styles)
     bad = [c for c in codes if ". " in c or len(c) > 40]
     assert not bad, bad
+# --- V3: Unicode payees and prefix matching ---------------------------------
+
+def test_normalise_memo_keeps_non_ascii_letters_and_folds_macrons():
+    source = (kit.VBA_DIR / "modGSTW_Import.bas").read_text(encoding="utf-8")
+    # Non-ASCII letters survive (CJK included), so a Chinese-only payee has a
+    # non-empty signature; punctuation outside those blocks stays a separator.
+    assert "AscW(ch) > 127" in source
+    assert "IsLetterCode" in source
+    assert "&H4E00 To &H9FFF" in source
+    assert "&HAC00 To &HD7AF" in source
+    # Macrons fold to their base letter, upper and lower case.
+    assert 'Case &H100, &H101: folded = "A"' in source
+    assert 'Case &H112, &H113: folded = "E"' in source
+    assert 'Case &H12A, &H12B: folded = "I"' in source
+    assert 'Case &H14C, &H14D: folded = "O"' in source
+    assert 'Case &H16A, &H16B: folded = "U"' in source
+
+
+def test_learned_code_has_word_and_compact_prefix_passes():
+    learn = (kit.VBA_DIR / "modGSTW_Learn.bas").read_text(encoding="utf-8")
+    # Exact keys win; otherwise a whole-word prefix (>= 2 words) or a compact
+    # prefix (>= 6 letters/digits, spaces removed) is tried.
+    assert "matches(i) = matchType" in learn
+    assert 'Left$(key, Len(rowKey) + 1) = rowKey & " "' in learn
+    assert "WordCount(rowKey) >= 2" in learn
+    assert 'Replace(rowKey, " ", "")' in learn
+    assert "Len(compactKey) >= 6" in learn
+    assert "Left$(compactSig, Len(compactKey)) = compactKey" in learn
+    # Only the longest prefix's rows are kept, and the reason names the key.
+    assert "Len(compactKey) > bestLen" in learn
+    assert "\" (matched '\" & bestKey & \"')\"" in learn
+
+
+def test_conflict_reason_names_both_codes_with_use_counts():
+    learn = (kit.VBA_DIR / "modGSTW_Learn.bas").read_text(encoding="utf-8")
+    # R5.4: prefilled is the code used more often, and both codes are named.
+    assert "For Each entry In usesTotal.Keys" in learn
+    assert 'reason = "Choose: "' in learn
+    assert 'ChrW$(&HD7) & ") or "' in learn
+    assert "ChrW$(&HD7)" in learn
+    assert "ChartAccountName(" in learn
+    assert "T_COA" in learn
+
+
 # --- V1: a person's answer is final -----------------------------------------
 
 def test_change_handler_marks_a_person_code_final_and_writes_text():
