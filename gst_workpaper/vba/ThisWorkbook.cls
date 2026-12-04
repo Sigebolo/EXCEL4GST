@@ -36,6 +36,10 @@ Private Sub Workbook_SheetChange(ByVal Sh As Object, ByVal Target As Range)
 
     On Error GoTo CleanFail
 
+    If Sh.Name = SHEET_HISTORY Then
+        HistorySheetChange Target
+        Exit Sub
+    End If
     If Sh.Name <> SHEET_CODING Then Exit Sub
 
     Set coding = Tbl(T_CODING)
