@@ -579,14 +579,34 @@ End Function
 Public Function NormaliseMemo(ByVal memo As String) As String
     Dim i As Long
     Dim ch As String
+    Dim code As Long
     Dim out As String
+    Dim folded As String
     Dim lastSpace As Boolean
 
-    memo = UCase$(Trim$(memo))
+    memo = Trim$(memo)
     For i = 1 To Len(memo)
         ch = Mid$(memo, i, 1)
-        If (ch >= "A" And ch <= "Z") Or (ch >= "0" And ch <= "9") Then
-            out = out & ch
+        code = AscW(ch)
+        If code < 0 Then code = code + 65536
+
+        folded = ""
+        Select Case code
+            Case &H100, &H101: folded = "A"
+            Case &H112, &H113: folded = "E"
+            Case &H12A, &H12B: folded = "I"
+            Case &H14C, &H14D: folded = "O"
+            Case &H16A, &H16B: folded = "U"
+        End Select
+
+        If Len(folded) > 0 Then
+            out = out & folded
+            lastSpace = False
+        ElseIf (ch >= "A" And ch <= "Z") Or (ch >= "a" And ch <= "z") Or (ch >= "0" And ch <= "9") Then
+            out = out & UCase$(ch)
+            lastSpace = False
+        ElseIf (AscW(ch) > 127 Or code > 32767) And IsLetterCode(code) Then
+            out = out & UCase$(ch)
             lastSpace = False
         ElseIf Not lastSpace Then
             out = out & " "
@@ -594,6 +614,35 @@ Public Function NormaliseMemo(ByVal memo As String) As String
         End If
     Next i
     NormaliseMemo = Trim$(out)
+End Function
+
+Private Function IsLetterCode(ByVal code As Long) As Boolean
+    Select Case code
+        Case &HC0 To &HD6, &HD8 To &HF6, &HF8 To &H2AF
+            IsLetterCode = True
+        Case &H370 To &H37D, &H37F To &H3FF
+            IsLetterCode = True
+        Case &H400 To &H4FF
+            IsLetterCode = True
+        Case &H531 To &H556, &H561 To &H587
+            IsLetterCode = True
+        Case &H900 To &H97F
+            IsLetterCode = True
+        Case &H1E00 To &H1EFF
+            IsLetterCode = True
+        Case &H3041 To &H3096, &H30A1 To &H30FA, &H30FC To &H30FF
+            IsLetterCode = True
+        Case &H3400 To &H4DBF
+            IsLetterCode = True
+        Case &H4E00 To &H9FFF
+            IsLetterCode = True
+        Case &HAC00 To &HD7AF
+            IsLetterCode = True
+        Case &HF900 To &HFAFF
+            IsLetterCode = True
+        Case &H20000 To &H2FA1F
+            IsLetterCode = True
+    End Select
 End Function
 
 Private Function NextTransactionSerial(ByVal lo As ListObject) As Long
