@@ -81,9 +81,9 @@ The full user guide is [`gst_workpaper/README.md`](gst_workpaper/README.md).
 
 ## How Kiro was used
 
-The project is built spec-first with **Kiro** (Kiro CLI for specs, hooks and the repo guard;
-the same `.kiro/` files load in the Kiro IDE). Everything below is in `/.kiro`, which is never
-git-ignored.
+Built with **Kiro and other agents**. Kiro (Kiro CLI) owns the specs, steering, hooks, the repo
+guard, design review and the real-Excel end-to-end verification; the same `.kiro/` files load
+in the Kiro IDE. Everything below is in `/.kiro`, which is never git-ignored.
 
 - **Spec-driven development** — each feature has `requirements.md` (EARS statements with IDs)
   → `design.md` (which module, which existing function is reused) → `tasks.md` (each task
