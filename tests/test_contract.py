@@ -806,7 +806,11 @@ def test_history_module_exists_with_option_explicit():
     assert text.isascii(), "VBA sources must stay pure ASCII"
     for macro in ("GSTW_EatOldWorkpapers", "GSTW_HistoryScanAgain", "GSTW_HistoryFinish"):
         assert f"Public Sub {macro}(" in text
-    assert 'MsgBox "Eat old workpapers is not built yet."' in text
+    # Finish is built now: the old placeholder popup must be gone, and Finish
+    # must really apply the answers instead of only saying it cannot.
+    assert 'MsgBox "Eat old workpapers is not built yet."' not in text
+    assert 'MsgBox "Finish not built yet."' not in text
+    assert "ApplyMappingList" in text
 
 
 def test_guide_starts_with_the_old_workpapers_note(workbook):
