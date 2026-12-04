@@ -661,7 +661,9 @@ def test_history_tables_carry_their_contract_columns(workbook):
     assert builder.HISTORY_COLS == (
         "File", "Sheet", "Row", "Layout", "Payee", "Heading", "Code", "Status", "Reason",
     )
-    assert builder.HEADERMAP_COLS == ("Heading", "Rows", "Samples", "Code", "Status")
+    assert builder.HEADERMAP_COLS == (
+        "Heading", "Rows", "Samples", "Code", "Status", "New Type", "New GST",
+    )
 
 
 def test_history_dropdowns_and_green_code_input(workbook):
@@ -694,6 +696,52 @@ def test_history_dropdowns_and_green_code_input(workbook):
     heading_cell = ws.cell(row=9, column=heading_col)
     assert code_cell.fill.fgColor.rgb == builder.ACCENT_FILL.fgColor.rgb
     assert heading_cell.fill.fgColor.rgb != builder.ACCENT_FILL.fgColor.rgb
+
+
+def test_history_code_helper_offers_labels_ignore_and_new_account(workbook):
+    ws = workbook[builder.HISTORY]
+    ref = workbook.defined_names[builder.HEADER_MAP_CODES].attr_text
+    sheet, cells = ref.split("!")
+    assert sheet.strip("'") == builder.HISTORY
+
+    from openpyxl.utils.cell import range_boundaries
+
+    min_col, min_row, _max_col, max_row = range_boundaries(cells.replace("$", ""))
+    values = [ws.cell(row=r, column=min_col).value for r in range(min_row, max_row + 1)]
+
+    assert "IGNORE" in values
+    assert any(v and str(v).startswith("NEW") and "Add as new account" in str(v)
+               for v in values)
+    first_code, first_account = builder.DEFAULT_COA[0][:2]
+    assert any(v and str(v).startswith(f"{first_code} ") and first_account in str(v)
+               for v in values)
+
+    # The mapping list carries the two dropdowns Add as new account uses.
+    validations = ws.data_validations.dataValidation
+    assert any(dv.type == "list" and "Expense" in (dv.formula1 or "")
+               for dv in validations), "New Type has no account-type dropdown"
+    assert any(dv.type == "list" and "Standard" in (dv.formula1 or "")
+               for dv in validations), "New GST has no GST-treatment dropdown"
+
+
+def test_history_header_map_and_new_account_contract():
+    text = (kit.VBA_DIR / "modGSTW_History.bas").read_text(encoding="utf-8")
+    assert 'Private Const HEADERMAP_HEADER As String = "Heading,Code,Set By,Set At"' in text
+    assert 'Private Const NEW_ACCOUNT_LABEL As String = "NEW - Add as new account"' in text
+    assert "Public Function NormHeading(" in text
+    assert "Public Function ResolveHeading(" in text
+    assert "Public Sub LoadHeaderMap(" in text
+    assert "Public Function SaveHeaderMap(" in text
+    assert "Public Function HeaderMapPath(" in text
+    assert 'CfgText("Cfg_HeaderMapPath")' in text
+    # Add as new account appends to tblCOA in the Type's code range.
+    assert "T_COA" in text
+    assert "coa.Resize" in text
+    assert "EXPENSE_MIN As Long = 300" in text
+    assert "EXPENSE_MAX As Long = 499" in text
+    assert "Step 10" in text
+    assert "Public Sub FinishHistory(" in text
+    assert text.isascii()
 
 
 def test_setup_has_the_header_map_file_setting(workbook):

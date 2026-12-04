@@ -58,13 +58,14 @@ CODING_COLS = (
 MEMORY_COLS = (
     "Key", "Amount", "Code", "Uses", "Trust", "Source", "Last Seen", "Workpaper", "Sample",
 )
-HEADERMAP_COLS = ("Heading", "Rows", "Samples", "Code", "Status")
+HEADERMAP_COLS = ("Heading", "Rows", "Samples", "Code", "Status", "New Type", "New GST")
 HISTORY_COLS = (
     "File", "Sheet", "Row", "Layout", "Payee", "Heading", "Code", "Status", "Reason",
 )
 
 HEADER_MAP_CODES = "HeaderMapCodeList"
-HEADER_MAP_HELPER_COL = 26  # column Z, well clear of both History tables
+HEADER_MAP_HELPER_COL = 26  # column Z, the plain-code helper kept for older workbooks
+HEADER_MAP_LABEL_COL = 27  # column AA, the labelled helper the dropdown actually reads
 
 GST_TREATMENTS = ("Standard", "Standard 50%", "Zero", "Exempt", "None")
 ACCOUNT_TYPES = ("Income", "Expense", "Asset", "Liability", "Equity")
@@ -747,16 +748,18 @@ def _history_sheet(wb: Workbook) -> None:
     # The mapping list sits to the right so either table can grow on its own.
     map_start = 11  # K
     _header_row(ws, header_row, HEADERMAP_COLS, start_col=map_start, width={
-        "Heading": 30, "Rows": 8, "Samples": 46, "Code": 10, "Status": 18,
+        "Heading": 30, "Rows": 8, "Samples": 46, "Code": 12, "Status": 18,
+        "New Type": 12, "New GST": 14,
     })
     for c in range(map_start, map_start + len(HEADERMAP_COLS)):
         ws.cell(row=header_row + 1, column=c).fill = PAPER_FILL
-    _add_table(ws, T_HEADERMAP, f"K{header_row}:O{header_row + 1}", style="TableStyleLight9")
+    map_end = get_column_letter(map_start + len(HEADERMAP_COLS) - 1)
+    _add_table(ws, T_HEADERMAP, f"K{header_row}:{map_end}{header_row + 1}", style="TableStyleLight9")
     ws.freeze_panes = f"A{header_row + 1}"
 
     # A list validation cannot mix a table reference with the literal IGNORE,
-    # so the dropdown reads this helper range instead. It is refreshed from the
-    # final chart after any client chart is written (see _apply_setup_values).
+    # so the dropdown reads the labelled helper range instead. Column AA is the
+    # list the dropdown uses; column Z stays a plain-code list for old files.
     code_row = HEADERMAP_COLS.index("Code")
     code_col = get_column_letter(map_start + code_row)
     code_dv = DataValidation(
@@ -769,14 +772,38 @@ def _history_sheet(wb: Workbook) -> None:
         cell.fill = ACCENT_FILL
         cell.number_format = "@"
 
+    type_row = HEADERMAP_COLS.index("New Type")
+    type_col = get_column_letter(map_start + type_row)
+    type_dv = DataValidation(
+        type="list", formula1='"' + ",".join(ACCOUNT_TYPES) + '"', allow_blank=True,
+        showErrorMessage=False,
+    )
+    ws.add_data_validation(type_dv)
+    type_dv.add(f"{type_col}{header_row + 1}:{type_col}{header_row + 1000}")
+
+    gst_row = HEADERMAP_COLS.index("New GST")
+    gst_col = get_column_letter(map_start + gst_row)
+    gst_dv = DataValidation(
+        type="list", formula1='"' + ",".join(GST_TREATMENTS) + '"', allow_blank=True,
+        showErrorMessage=False,
+    )
+    ws.add_data_validation(gst_dv)
+    gst_dv.add(f"{gst_col}{header_row + 1}:{gst_col}{header_row + 1000}")
+
     helper_letter = get_column_letter(HEADER_MAP_HELPER_COL)
+    label_letter = get_column_letter(HEADER_MAP_LABEL_COL)
     ws.cell(row=1, column=HEADER_MAP_HELPER_COL, value="Header map codes").font = NOTE_FONT
+    ws.cell(row=1, column=HEADER_MAP_LABEL_COL, value="Header map choices").font = NOTE_FONT
     ws.cell(row=2, column=HEADER_MAP_HELPER_COL, value="IGNORE").font = BODY_FONT
-    _defined_name(wb, HEADER_MAP_CODES, f"'{HISTORY}'!${helper_letter}$2:${helper_letter}$2")
+    _put_text(ws.cell(row=2, column=HEADER_MAP_LABEL_COL), "IGNORE")
+    _put_text(ws.cell(row=3, column=HEADER_MAP_LABEL_COL), "NEW - Add as new account")
+    _defined_name(wb, HEADER_MAP_CODES, f"'{HISTORY}'!${label_letter}$2:${label_letter}$3")
+    ws.column_dimensions[helper_letter].hidden = True
+    ws.column_dimensions[label_letter].hidden = True
 
 
 def _refresh_header_map_codes(wb: Workbook) -> None:
-    """Rebuild the IGNORE + chart-code helper after the chart is final."""
+    """Rebuild the IGNORE/NEW/chart helper after the chart is final."""
     if HISTORY not in wb.sheetnames or COA not in wb.sheetnames:
         return
     ws = wb[HISTORY]
@@ -787,23 +814,34 @@ def _refresh_header_map_codes(wb: Workbook) -> None:
         return
     header_row, last_row = int(match.group(2)), int(match.group(4))
     code_col = COA_COLS.index("Code") + 1
-    codes = []
+    account_col = COA_COLS.index("Account") + 1
+    accounts = []
     for r in range(header_row + 1, last_row + 1):
-        value = chart.cell(row=r, column=code_col).value
-        if value not in (None, ""):
-            codes.append(str(value))
+        code = chart.cell(row=r, column=code_col).value
+        if code not in (None, ""):
+            account = chart.cell(row=r, column=account_col).value
+            accounts.append((str(code), str(account or "")))
 
     for r in range(2, 2002):
         ws.cell(row=r, column=HEADER_MAP_HELPER_COL).value = None
+        ws.cell(row=r, column=HEADER_MAP_LABEL_COL).value = None
+
     _put_text(ws.cell(row=2, column=HEADER_MAP_HELPER_COL), "IGNORE")
-    for offset, code in enumerate(codes, start=3):
+    for offset, (code, _account) in enumerate(accounts, start=3):
         cell = ws.cell(row=offset, column=HEADER_MAP_HELPER_COL)
         _put_text(cell, code)
         cell.number_format = "@"
-    letter = get_column_letter(HEADER_MAP_HELPER_COL)
-    last = 2 + len(codes)
-    _defined_name(wb, HEADER_MAP_CODES, f"'{HISTORY}'!${letter}$2:${letter}${last}")
 
+    _put_text(ws.cell(row=2, column=HEADER_MAP_LABEL_COL), "IGNORE")
+    _put_text(ws.cell(row=3, column=HEADER_MAP_LABEL_COL), "NEW - Add as new account")
+    for offset, (code, account) in enumerate(accounts, start=4):
+        cell = ws.cell(row=offset, column=HEADER_MAP_LABEL_COL)
+        _put_text(cell, f"{code} {account}".strip())
+        cell.number_format = "@"
+
+    label_letter = get_column_letter(HEADER_MAP_LABEL_COL)
+    last = 3 + len(accounts)
+    _defined_name(wb, HEADER_MAP_CODES, f"'{HISTORY}'!${label_letter}$2:${label_letter}${last}")
 
 def _log_sheet(wb: Workbook, name: str, title: str, columns: tuple, widths: dict) -> None:
     ws = wb.create_sheet(name)
