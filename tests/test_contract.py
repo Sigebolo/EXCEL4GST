@@ -452,6 +452,27 @@ def test_the_memory_file_contract_matches_what_is_read_back():
     assert read_names <= {c.lower() for c in builder.MEMORY_COLS}, read_names
 
 
+def test_learn_refactor_shares_its_body_and_keeps_history_honest():
+    """RememberOne stays, RememberHistory is the one new public entry point,
+    and the shared core never relabels a history row's provenance."""
+    learn = (kit.VBA_DIR / "modGSTW_Learn.bas").read_text(encoding="utf-8")
+    assert "Private Function RememberOne(" in learn
+    assert "Public Function RememberHistory(ByVal payee As String, ByVal code As String, _" in learn
+    assert "Private Function RememberCore(" in learn
+    for name in ("WriteAllText", "CsvLine", "ParseCsvLine"):
+        assert re.search(r"Public Function %s\(" % name, learn), name
+    # History writes payee-level rows with today's trust and no conflict forget.
+    history = re.search(r"Public Function RememberHistory\(.*?End Function", learn, re.S)
+    assert history, "RememberHistory has no body"
+    assert '"History: " & fileLabel, False, True, False' in history.group(0)
+    # A Source = "History" guard must run before the refresh rewrites Workpaper.
+    guard = 'If UCase$(CellText(lo, i, "Source")) <> "HISTORY" Then'
+    assert guard in learn
+    guard_at = learn.index(guard)
+    workpaper_at = learn.index('SetCell lo, i, "Workpaper", job', guard_at)
+    assert guard_at < workpaper_at
+
+
 def test_a_learned_code_is_evidence_not_a_guess():
     """Human entries must outrank LLM entries, a disagreeing pair must land in
     Review rather than pick a winner, and learned hits must not be re-learned."""
