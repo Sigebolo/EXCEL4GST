@@ -192,3 +192,36 @@ def test_ai_prompt_says_what_leaves_the_machine():
     # Run all shows the rules result on its own before asking, so Yes only means send.
     body = _proc(text, "Public Sub GSTW_RunAll()")
     assert body.index('ShowSummary "Coding with rules done", result') < body.index("If Confirm(")
+
+
+# --- Appearance ------------------------------------------------------------
+
+def test_button_colour_is_a_setup_choice_the_vba_understands(workbook):
+    ref = workbook.defined_names["Cfg_ButtonColour"].attr_text
+    assert ref.startswith("'Setup'!")
+    cell = workbook["Setup"][ref.split("!")[1].replace("$", "")]
+    assert cell.value in builder.BUTTON_COLOURS
+    ui = _src("modGSTW_UI.bas")
+    body = _proc(ui, "Public Function ButtonColour(")
+    for name in builder.BUTTON_COLOURS:
+        assert f'Case "{name.lower()}"' in body or f'"{name.lower()}":' in body or f'"{name.lower()}"' in body
+    assert 'Like "[0-9A-Fa-f]' in body  # any #RRGGBB
+    assert "shp.Fill.ForeColor.RGB = ButtonColour()" in ui
+    # Changing the cell redraws the buttons at once.
+    this = _src("ThisWorkbook.cls")
+    assert 'Names("Cfg_ButtonColour")' in this and "EnsureButtons SHEET_HISTORY" in this
+
+
+def test_scan_never_runs_the_old_workbooks_macros():
+    body = _proc(_src("modGSTW_History.bas"), "Private Sub ScanFile(")
+    assert body.index("Application.AutomationSecurity = 3") < body.index("Workbooks.Open(")
+
+
+def test_scan_counts_blank_payee_rows_instead_of_listing_them():
+    text = _src("modGSTW_History.bas")
+    code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("'"))
+    assert '"payee is blank"' not in code
+    assert "NoteBlankRows" in _proc(text, "Private Sub ReadVertical(")
+    assert "NoteBlankRows" in _proc(text, "Private Sub ReadHorizontal(")
+    # The row block is passed by reference: ByVal copied 150k cells per call.
+    assert "ByVal block As Variant" not in text
