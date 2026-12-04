@@ -1026,7 +1026,8 @@ def _apply_setup_values(wb: Workbook, *, client, period, coa) -> None:
                 cell.value = None
         for offset, row_values in enumerate(rows):
             r = header_row + 1 + offset
-            for c, value in enumerate(row_values, start=1):
+            values = list(row_values)
+            for c, value in enumerate(values, start=1):
                 cell = sheet.cell(row=r, column=c)
                 if isinstance(value, str):
                     _put_text(cell, value)
@@ -1035,6 +1036,14 @@ def _apply_setup_values(wb: Workbook, *, client, period, coa) -> None:
                 cell.font = BODY_FONT
                 if c == 1:
                     cell.number_format = "@"
+            # An explicit Judgement (including a deliberate blank) wins; only
+            # derive it when the caller left the column out.
+            supplied = values[len(COA_COLS) - 1] if len(values) >= len(COA_COLS) else None
+            if supplied is None:
+                code = str(values[0]) if values else ""
+                cell = sheet.cell(row=r, column=len(COA_COLS))
+                _put_text(cell, "Y" if code in COA_JUDGEMENT else "")
+                cell.font = BODY_FONT
         last = header_row + max(len(rows), 1)
         sheet.tables[T_COA].ref = f"A{header_row}:H{last}"
 

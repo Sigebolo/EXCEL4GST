@@ -304,6 +304,38 @@ def test_default_judgement_accounts(workbook):
     assert rows["Sales"]["Judgement"] in (None, "")
 
 
+def test_custom_chart_derives_judgement_for_default_accounts(tmp_path):
+    chart = [
+        ("360", "Entertainment", "Expense", "Standard 50%", "entertainment"),
+        ("370", "Motor vehicle", "Expense", "Standard", "motor"),
+        ("375", "Life insurance", "Expense", "Exempt", "life"),
+        ("390", "Shareholder drawings", "Equity", "None", "drawings"),
+        ("480", "Insurance", "Expense", "Standard", "insurance"),
+        ("100", "Sales", "Income", "Standard", "sale"),
+    ]
+    wb = load_workbook(builder.build_workbook(
+        tmp_path / "custom.xlsx", client=CLIENT, period=PERIOD, coa=chart))
+    _, rows = _chart_rows(wb)
+
+    for account in ("Entertainment", "Motor vehicle", "Life insurance",
+                    "Shareholder drawings", "Insurance"):
+        assert rows[account]["Judgement"] == "Y", account
+    assert rows["Sales"]["Judgement"] in (None, "")
+
+
+def test_custom_chart_explicit_judgement_wins_and_other_codes_stay_blank(tmp_path):
+    chart = [
+        ("360", "Entertainment", "Expense", "Standard 50%", "entertainment", "Y", "", ""),
+        ("100", "Sales", "Income", "Standard", "sale"),
+    ]
+    wb = load_workbook(builder.build_workbook(
+        tmp_path / "custom-negative.xlsx", client=CLIENT, period=PERIOD, coa=chart))
+    _, rows = _chart_rows(wb)
+
+    assert rows["Entertainment"]["Judgement"] in (None, "")
+    assert rows["Sales"]["Judgement"] in (None, "")
+
+
 def test_autocode_reviews_keyword_hits_on_judgement_accounts_only():
     source = (kit.VBA_DIR / "modGSTW_Rules.bas").read_text(encoding="utf-8")
     assert "Accountant decides: " in source
