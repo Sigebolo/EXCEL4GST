@@ -47,6 +47,33 @@ def test_workbook_has_the_sheets_the_macros_expect(workbook):
     assert workbook[builder.HOME]["B3"].value == "=Cfg_ClientName"
 
 
+def test_home_sheet_carries_the_embedded_company_logo(workbook):
+    """The logo is embedded art, not a link: the workbook opens offline."""
+    images = workbook[builder.HOME]._images
+    assert len(images) == 1
+    assert images[0].anchor._from.col >= 5  # top right, clear of the title
+
+
+def test_trademark_notice_locks_the_attribution():
+    notice = (Path(builder.__file__).resolve().parent.parent / "NOTICE").read_text(encoding="utf-8")
+    assert "Mengma AI Labs" in notice
+    assert "trademark" in notice.lower()
+    assert "logo.png" in notice
+
+
+def test_guide_sheet_names_the_maker_and_the_trademark(workbook):
+    guide = workbook[builder.GUIDE]
+    texts = [str(cell.value) for row in guide.iter_rows() for cell in row if cell.value]
+    assert any("Mengma AI Labs" in text for text in texts)
+    assert any("trademark" in text.lower() for text in texts)
+
+
+def test_home_logo_is_scaled_not_full_size():
+    source = Path(builder.__file__).read_text(encoding="utf-8")
+    assert "logo.width = 110" in source and "logo.height = 110" in source
+    assert 'logo.anchor = "G2"' in source
+
+
 def test_tables_are_named_and_present(workbook):
     expected = {
         builder.COA: "tblCOA",

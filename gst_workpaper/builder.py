@@ -17,12 +17,18 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 from openpyxl import Workbook
+from openpyxl.drawing.image import Image as XLImage
 from openpyxl.formatting.rule import CellIsRule, FormulaRule
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.workbook.defined_name import DefinedName
 from openpyxl.worksheet.datavalidation import DataValidation
 from openpyxl.worksheet.table import Table, TableStyleInfo
+
+# Company logo embedded on Home (top right). Committed art, not a download:
+# the workbook must open identically offline. Missing file = no logo, never a
+# broken build.
+LOGO_HOME = Path(__file__).resolve().parent.parent / "docs" / "assets" / "logo_home.png"
 
 # --- Sheet names (the VBA resolves sheets through tables, never by index) ---
 HOME = "Home"
@@ -267,10 +273,10 @@ def _setup_sheet(wb: Workbook) -> None:
 
     row += 1
     row = block(row, "LLM")
-    row = field(row, "API endpoint", "https://api.openai.com/v1/chat/completions",
+    row = field(row, "API endpoint", "https://apihub.agnes-ai.com/v1/chat/completions",
                 "Cfg_LLMEndpoint", None,
                 "Any OpenAI-compatible chat completions endpoint.")
-    row = field(row, "Model", "gpt-4o-mini", "Cfg_LLMModel", None,
+    row = field(row, "Model", "agnes-3.0-flash", "Cfg_LLMModel", None,
                 "A small, fast model is enough: it only picks account codes.")
     row = field(row, "API key", "", "Cfg_LLMKey", None,
                 "The one thing to look after. Stored in this workbook only - keep the file in a "
@@ -348,6 +354,13 @@ def _home_sheet(wb: Workbook) -> None:
     ws["B3"].font = Font(name="Segoe UI", size=13, color=SLATE)
     ws["B4"] = '=IF(Cfg_PeriodStart="","Set the period in Setup","Period "&TEXT(Cfg_PeriodStart,"dd mmm yyyy")&" to "&TEXT(Cfg_PeriodEnd,"dd mmm yyyy")&"  |  GST "&Cfg_GSTNumber)'
     ws["B4"].font = SUB_FONT
+
+    if LOGO_HOME.is_file():
+        logo = XLImage(str(LOGO_HOME))
+        logo.width = 110
+        logo.height = 110
+        logo.anchor = "G2"
+        ws.add_image(logo)
 
     cards = (
         ("KPI_Imported", "Imported", '=COUNTIF(tblTx[ID],"<>")'),
@@ -985,6 +998,10 @@ def _guide_sheet(wb: Workbook) -> None:
         ("Security", "The key lives on Setup and only on Setup. Clear it before the workbook leaves your machine; "
                      "the Clear API key button does that in one click."),
     ]
+    sections.append(("About this workbook", "EXCEL4GST by Mengma AI Labs, Auckland. Open source under the "
+                                  "Apache License 2.0. The Mengma AI Labs name and logo are trademarks - "
+                                  "see NOTICE in the repository; do not remove them or present a modified "
+                                  "copy as ours."))
     sections.append(("Learning", "Reviewed, hand-typed and accepted LLM codes are written to the memory file "
                                   "named on Setup (GST_Memory.csv beside the workbook by default). The next "
                                   "workpaper loads that file before anything else, so a supplier coded once is "
