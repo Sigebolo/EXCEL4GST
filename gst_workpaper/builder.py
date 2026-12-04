@@ -267,11 +267,12 @@ def _setup_sheet(wb: Workbook) -> None:
 
     row += 1
     row = block(row, "LLM")
-    row = field(row, "API endpoint", "https://api.openai.com/v1/chat/completions",
+    row = field(row, "API endpoint", "https://apihub.agnes-ai.com/v1/chat/completions",
                 "Cfg_LLMEndpoint", None,
                 "Any OpenAI-compatible chat completions endpoint.")
-    row = field(row, "Model", "gpt-4o-mini", "Cfg_LLMModel", None,
-                "A small, fast model is enough: it only picks account codes.")
+    row = field(row, "Model", "agnes-3.0-flash", "Cfg_LLMModel", None,
+                "A small, fast, non-reasoning model is enough: it only picks account codes. "
+                "Reasoning models can take minutes per batch.")
     row = field(row, "API key", "", "Cfg_LLMKey", None,
                 "The one thing to look after. Stored in this workbook only - keep the file in a "
                 "controlled folder. Never email the workbook with the key filled in.")

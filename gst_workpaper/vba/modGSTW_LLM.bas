@@ -57,7 +57,7 @@ Public Function CodeWithLLM() As String
     End If
 
     model = CfgText("Cfg_LLMModel")
-    If Len(model) = 0 Then model = "gpt-4o-mini"
+    If Len(model) = 0 Then model = "agnes-3.0-flash"
 
     batchSize = CLng(CfgNum("Cfg_LLMBatch"))
     If batchSize < 1 Then batchSize = 40
@@ -85,6 +85,44 @@ Public Function CodeWithLLM() As String
     If pendingCount = 0 Then
         CodeWithLLM = "Every row is already coded. Nothing was sent to the model."
         Exit Function
+    End If
+
+    ' One question per payee: the same signature in the same direction is the
+    ' same answer, so the model sees it once and every row of the group gets it.
+    Dim groups As Object
+    Dim groupOf As Object
+    Dim repCount As Long
+    Dim reps() As Long
+    Dim groupKey As String
+    Dim sharedRows As Long
+    Set groups = CreateObject("Scripting.Dictionary")
+    Set groupOf = CreateObject("Scripting.Dictionary")
+    ReDim reps(1 To pendingCount)
+    For i = 1 To pendingCount
+        groupKey = UCase$(MemoSignature(CellText(coding, pending(i), "Memo")))
+        If Len(groupKey) = 0 Then
+            groupKey = "#" & pending(i)
+        ElseIf CellNum(coding, pending(i), "Amount") < 0 Then
+            groupKey = groupKey & "|out"
+        Else
+            groupKey = groupKey & "|in"
+        End If
+        If Not groups.Exists(groupKey) Then
+            groups.Add groupKey, New Collection
+            repCount = repCount + 1
+            reps(repCount) = pending(i)
+            groupOf(CStr(pending(i))) = groupKey
+        Else
+            sharedRows = sharedRows + 1
+        End If
+        groups(groupKey).Add pending(i)
+    Next i
+    For i = 1 To repCount
+        pending(i) = reps(i)
+    Next i
+    pendingCount = repCount
+    If sharedRows > 0 Then
+        notes = notes & sharedRows & " row(s) share a payee with another line and were not sent again." & vbCrLf
     End If
 
     If pendingCount > maxRows Then
@@ -145,17 +183,27 @@ Public Function CodeWithLLM() As String
                 If rowIndex > 0 Then
                     If Len(codes(a)) > 0 Then
                         If CodeExists(coa, codes(a)) Then
-                            SetCodeText coding, rowIndex, codes(a)
-                            SetCell coding, rowIndex, "Method", "LLM"
-                            SetCell coding, rowIndex, "Confidence", confidences(a)
-                            SetCell coding, rowIndex, "Reason", Left$(reasons(a), MAX_REASON_CHARS)
-                            If confidences(a) >= minConfidence Then
-                                SetCell coding, rowIndex, "Status", "Coded"
-                                codedCount = codedCount + 1
-                            Else
-                                SetCell coding, rowIndex, "Status", "Review"
-                                reviewCount = reviewCount + 1
-                            End If
+                            Dim member As Variant
+                            Dim leadId As String
+                            leadId = CellText(coding, rowIndex, "Tx ID")
+                            For Each member In groups(CStr(groupOf(CStr(rowIndex))))
+                                SetCodeText coding, CLng(member), codes(a)
+                                SetCell coding, CLng(member), "Method", "LLM"
+                                SetCell coding, CLng(member), "Confidence", confidences(a)
+                                If CLng(member) = rowIndex Then
+                                    SetCell coding, CLng(member), "Reason", Left$(reasons(a), MAX_REASON_CHARS)
+                                Else
+                                    SetCell coding, CLng(member), "Reason", _
+                                        Left$("Same payee as " & leadId & ": " & reasons(a), MAX_REASON_CHARS)
+                                End If
+                                If confidences(a) >= minConfidence Then
+                                    SetCell coding, CLng(member), "Status", "Coded"
+                                    codedCount = codedCount + 1
+                                Else
+                                    SetCell coding, CLng(member), "Status", "Review"
+                                    reviewCount = reviewCount + 1
+                                End If
+                            Next member
                         Else
                             rejectedCount = rejectedCount + 1
                         End If

@@ -240,3 +240,12 @@ def test_header_map_code_outside_the_chart_is_asked_again():
     body = _proc(_src("modGSTW_History.bas"), "Public Function ResolveHeading(")
     assert "chartCodes.Exists(CStr(headerMap(norm)))" in body
     assert body.index("EnsureChartIndex") < body.index("chartCodes.Exists(CStr(headerMap(norm)))")
+
+
+def test_llm_sends_each_payee_once_and_applies_the_answer_to_the_group():
+    body = _proc(_src("modGSTW_LLM.bas"), "Public Function CodeWithLLM(")
+    # grouping uses the one signature function, never a second matcher
+    assert "MemoSignature(CellText(coding, pending(i), \"Memo\"))" in body
+    assert body.index("groups.Add groupKey") < body.index("RowsPrompt(")
+    assert "For Each member In groups(" in body
+    assert "Same payee as " in body
