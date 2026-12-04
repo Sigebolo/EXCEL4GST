@@ -112,6 +112,18 @@ Public Sub SetCell(ByVal lo As ListObject, ByVal rowIndex As Long, ByVal header 
     lo.DataBodyRange.Cells(rowIndex, idx).Value = value
 End Sub
 
+' A code is an identifier, not a number: write it as text so a numeric-looking
+' code still matches the chart's Code column in a VLOOKUP.
+Public Sub SetCodeText(ByVal lo As ListObject, ByVal rowIndex As Long, ByVal code As String)
+    Dim idx As Long
+    idx = ColIdx(lo, "Code")
+    If idx = 0 Then Exit Sub
+    With lo.DataBodyRange.Cells(rowIndex, idx)
+        .NumberFormat = "@"
+        .Value = code
+    End With
+End Sub
+
 Public Function AppendRow(ByVal lo As ListObject) As ListRow
     Set AppendRow = lo.ListRows.Add
 End Function

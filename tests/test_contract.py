@@ -398,3 +398,64 @@ def test_a_learned_code_is_evidence_not_a_guess():
     # memory hits would just echo the workbook back into the file.
     assert 'UCase$(CellText(coding, i, "Method")) = "MANUAL"' in learn
     assert 'UCase$(CellText(coding, i, "Method")) = "LLM"' in learn
+
+
+# --- V1: a person's answer is final -----------------------------------------
+
+def test_change_handler_marks_a_person_code_final_and_writes_text():
+    cls = (kit.VBA_DIR / "ThisWorkbook.cls").read_text(encoding="utf-8")
+    table = (kit.VBA_DIR / "modGSTW_Table.bas").read_text(encoding="utf-8")
+
+    assert "Private Sub Workbook_SheetChange(" in cls
+    assert "SHEET_CODING" in cls
+    assert "Tbl(T_CODING)" in cls
+    assert 'ColIdx(coding, "Code")' in cls
+    assert '"Manual"' in cls
+    assert '"Reviewed By"' in cls
+    assert '"Reviewed At"' in cls
+    assert 'codeCell.NumberFormat = "@"' in cls
+    assert "Application.EnableEvents = False" in cls
+    assert "Application.EnableEvents = True" in cls
+    assert "On Error GoTo CleanFail" in cls and "Resume CleanExit" in cls
+    # The table constant really is tblCoding.
+    assert 'Public Const T_CODING As String = "tblCoding"' in table
+
+
+def test_auto_and_llm_coders_never_recode_a_manual_or_reviewed_row():
+    manual = re.compile(r'UCase\$\(CellText\([^)]*"Method"[^)]*\)\)\s*<>\s*"MANUAL"')
+    reviewed = re.compile(r'Len\(CellText\([^)]*"Reviewed By"[^)]*\)\)\s*=\s*0')
+
+    rules = (kit.VBA_DIR / "modGSTW_Rules.bas").read_text(encoding="utf-8")
+    llm = (kit.VBA_DIR / "modGSTW_LLM.bas").read_text(encoding="utf-8")
+    for source in (rules, llm):
+        assert manual.search(source), "Method Manual is not protected"
+        assert reviewed.search(source), "Reviewed By is not protected"
+
+
+def test_macro_written_codes_are_stored_as_text():
+    table = (kit.VBA_DIR / "modGSTW_Table.bas").read_text(encoding="utf-8")
+    rules = (kit.VBA_DIR / "modGSTW_Rules.bas").read_text(encoding="utf-8")
+    llm = (kit.VBA_DIR / "modGSTW_LLM.bas").read_text(encoding="utf-8")
+
+    assert "Public Sub SetCodeText(" in table
+    assert "SetCodeText coding, i, suggestion" in rules
+    assert "SetCodeText coding, rowIndex, codes(a)" in llm
+
+
+def test_coding_code_column_is_text_with_a_chart_dropdown(workbook):
+    ws = workbook[builder.CODING]
+    code_col = builder.CODING_COLS.index("Code") + 1
+    header_row = 4
+    assert ws.cell(row=header_row + 1, column=code_col).number_format == "@"
+    assert ws.cell(row=5000, column=code_col).number_format == "@"
+
+    code_dv = [
+        dv for dv in ws.data_validations.dataValidation
+        if dv.type == "list" and "tblCOA[Code]" in (dv.formula1 or "")
+    ]
+    assert code_dv, "Coding[Code] has no dropdown over tblCOA[Code]"
+    dv = code_dv[0]
+    assert dv.formula1 == 'INDIRECT("tblCOA[Code]")'
+    assert dv.allow_blank is True
+    assert dv.showErrorMessage is False
+    assert str(dv.sqref) == f"E{header_row + 1}:E5000"
