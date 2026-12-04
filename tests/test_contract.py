@@ -6,6 +6,7 @@ that never ships an API key. Any drift here breaks the macros, not just a test.
 """
 
 import csv
+import datetime as dt
 import importlib.util
 import re
 import zipfile
@@ -19,6 +20,18 @@ from gst_workpaper import builder, kit
 
 CLIENT = {"name": "Acme Ltd", "gst_number": "123-456-789"}
 PERIOD = ("2025-04-01", "2025-06-30")
+
+
+def _load_import_reference():
+    path = Path(__file__).resolve().parent / "import_reference.py"
+    spec = importlib.util.spec_from_file_location("import_reference", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+import_reference = _load_import_reference()
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 
 @pytest.fixture
@@ -845,6 +858,78 @@ def test_demo_bank_keeps_two_identical_coffees_on_eight_april(tmp_path):
     # the old fingerprint did not actually collapse these two. The occurrence
     # counter is what protects the no-balance export where both balances are 0.
     assert len({row["Balance"] for row in coffees}) == 2
+
+
+def _bank_fixture_rows(name):
+    with (FIXTURES / name).open(newline="", encoding="utf-8") as handle:
+        return [
+            import_reference.BankRow(
+                dt.datetime.strptime(row["Date"], "%d/%m/%Y"),
+                row["Description"],
+                float(row["Amount"]),
+                float(row.get("Balance") or 0),
+            )
+            for row in csv.DictReader(handle)
+        ]
+
+
+def test_no_balance_import_keeps_both_identical_lines_then_reimport_adds_none():
+    rows = _bank_fixture_rows("sample-bank-no-balance.csv")
+    assert len(rows) == 2
+
+    # Without a balance column both lines have balance 0, so they share a base
+    # fingerprint. The occurrence counter must keep them both and number them.
+    base = import_reference.base_fingerprint(
+        rows[0].date, rows[0].memo, rows[0].amount, 0)
+    first = import_reference.import_rows(rows)
+    assert len(first.accepted) == 2
+    assert [row.fingerprint for row in first.accepted] == [
+        import_reference.stored_key(base, 1),
+        import_reference.stored_key(base, 2),
+    ]
+
+    # Re-importing the same export must add zero rows.
+    second = import_reference.import_rows(
+        rows, [row.fingerprint for row in first.accepted])
+    assert second.accepted == ()
+    assert second.duplicates == 2
+
+
+def test_blank_balance_column_is_imported_like_a_missing_one():
+    blank = _bank_fixture_rows("sample-bank-blank-balance.csv")
+    absent = _bank_fixture_rows("sample-bank-no-balance.csv")
+    assert all(row.balance == 0 for row in blank)
+
+    first = import_reference.import_rows(blank)
+    assert [row.fingerprint for row in first.accepted] == [
+        row.fingerprint for row in import_reference.import_rows(absent).accepted
+    ]
+
+    second = import_reference.import_rows(
+        blank, [row.fingerprint for row in first.accepted])
+    assert second.accepted == ()
+    assert second.duplicates == 2
+
+
+def test_vba_occurrence_logic_matches_the_reference_model():
+    source = (kit.VBA_DIR / "modGSTW_Import.bas").read_text(encoding="utf-8")
+    separator = import_reference.OCCURRENCE_SEPARATOR
+    legacy_occurrence = import_reference.LEGACY_KEY_OCCURRENCE
+
+    # The model and the macro must agree on the stored form and the legacy read.
+    assert import_reference.stored_key("BASE", 2) == "BASE#2"
+    assert import_reference.stored_occurrence("BASE") == "BASE#1"
+    assert ('fingerprint = base & "%s" & CStr(occurrence)' % separator) in source
+    assert ('If InStr(fp, "%s") = 0 Then fp = fp & "%s%s"'
+            % (separator, separator, legacy_occurrence)) in source
+
+    # The per-file occurrence counter and base fingerprint shape stay tied too.
+    assert 'Set occurrences = CreateObject("Scripting.Dictionary")' in source
+    assert "occurrences.Exists(base)" in source
+    assert "occurrence = occurrences(base) + 1" in source
+    assert "occurrences(base) = occurrence" in source
+    assert 'Format$(d, "yyyymmdd") & "|" & NormaliseMemo(memo) & "|" & _' in source
+    assert 'Format$(amount, "0.00") & "|" & Format$(balance, "0.00")' in source
 
 
 # --- Eat old workpapers: the History sheet shell ---------------------------
