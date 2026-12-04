@@ -85,6 +85,19 @@ Public Function AutoCode() As String
                     End If
                 End If
 
+                ' Memory and learned codes come from files shared across jobs.
+                ' A code this chart does not have (an account added in another
+                ' workbook) would land with a blank Account and miss GST101:
+                ' leave the row uncoded and say why.
+                If Len(suggestion) > 0 And (method = "Memory" Or method = "Learned") Then
+                    If Not chart.Exists(suggestion) Then
+                        SetCell coding, i, "Reason", "Learned code " & suggestion & _
+                                " is not in this workbook's chart - add it on COA or choose another code"
+                        suggestion = ""
+                        method = ""
+                    End If
+                End If
+
                 If Len(suggestion) > 0 Then
                     status = "Coded"
                     If confidence < CfgNum("Cfg_MinConfidence") Then status = "Review"

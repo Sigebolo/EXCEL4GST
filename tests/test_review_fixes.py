@@ -225,3 +225,27 @@ def test_scan_counts_blank_payee_rows_instead_of_listing_them():
     assert "NoteBlankRows" in _proc(text, "Private Sub ReadHorizontal(")
     # The row block is passed by reference: ByVal copied 150k cells per call.
     assert "ByVal block As Variant" not in text
+
+
+# --- A code outside this chart is never used blind --------------------------
+
+def test_learned_code_outside_the_chart_leaves_the_row_uncoded():
+    body = _proc(_src("modGSTW_Rules.bas"), "Public Function AutoCode(")
+    guard = body.index("If Not chart.Exists(suggestion) Then")
+    assert guard < body.index("SetCodeText coding, i, suggestion")
+    assert "is not in this workbook's chart" in body
+
+
+def test_header_map_code_outside_the_chart_is_asked_again():
+    body = _proc(_src("modGSTW_History.bas"), "Public Function ResolveHeading(")
+    assert "chartCodes.Exists(CStr(headerMap(norm)))" in body
+    assert body.index("EnsureChartIndex") < body.index("chartCodes.Exists(CStr(headerMap(norm)))")
+
+
+def test_llm_sends_each_payee_once_and_applies_the_answer_to_the_group():
+    body = _proc(_src("modGSTW_LLM.bas"), "Public Function CodeWithLLM(")
+    # grouping uses the one signature function, never a second matcher
+    assert "MemoSignature(CellText(coding, pending(i), \"Memo\"))" in body
+    assert body.index("groups.Add groupKey") < body.index("RowsPrompt(")
+    assert "For Each member In groups(" in body
+    assert "Same payee as " in body

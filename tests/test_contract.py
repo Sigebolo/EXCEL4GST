@@ -49,9 +49,11 @@ def test_workbook_has_the_sheets_the_macros_expect(workbook):
 
 def test_home_sheet_carries_the_embedded_company_logo(workbook):
     """The logo is embedded art, not a link: the workbook opens offline."""
-    images = workbook[builder.HOME]._images
-    assert len(images) == 1
-    assert images[0].anchor._from.col >= 5  # top right, clear of the title
+    home = workbook[builder.HOME]
+    assert len(home._images) == 1
+    assert home._images[0].anchor._from.col >= 5  # top right, clear of title
+    texts = [str(cell.value) for row in home.iter_rows() for cell in row if cell.value]
+    assert any("Mengma AI Labs" in text for text in texts)
 
 
 def test_trademark_notice_locks_the_attribution():
@@ -70,8 +72,7 @@ def test_guide_sheet_names_the_maker_and_the_trademark(workbook):
 
 def test_home_logo_is_scaled_not_full_size():
     source = Path(builder.__file__).read_text(encoding="utf-8")
-    assert "logo.width = 110" in source and "logo.height = 110" in source
-    assert 'logo.anchor = "G2"' in source
+    assert "_brand(ws" in source and "BRAND_LOGO" in source
 
 
 def test_tables_are_named_and_present(workbook):
@@ -974,7 +975,7 @@ def test_macro_written_codes_are_stored_as_text():
 
     assert "Public Sub SetCodeText(" in table
     assert "SetCodeText coding, i, suggestion" in rules
-    assert "SetCodeText coding, rowIndex, codes(a)" in llm
+    assert "SetCodeText coding, CLng(member), codes(a)" in llm  # every row of the payee group
 
 
 def test_memory_and_history_code_writes_go_through_setcodetext():

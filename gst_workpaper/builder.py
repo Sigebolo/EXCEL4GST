@@ -25,11 +25,6 @@ from openpyxl.workbook.defined_name import DefinedName
 from openpyxl.worksheet.datavalidation import DataValidation
 from openpyxl.worksheet.table import Table, TableStyleInfo
 
-# Company logo embedded on Home (top right). Committed art, not a download:
-# the workbook must open identically offline. Missing file = no logo, never a
-# broken build.
-LOGO_HOME = Path(__file__).resolve().parent.parent / "docs" / "assets" / "logo_home.png"
-
 # --- Sheet names (the VBA resolves sheets through tables, never by index) ---
 HOME = "Home"
 SETUP = "Setup"
@@ -277,7 +272,8 @@ def _setup_sheet(wb: Workbook) -> None:
                 "Cfg_LLMEndpoint", None,
                 "Any OpenAI-compatible chat completions endpoint.")
     row = field(row, "Model", "agnes-3.0-flash", "Cfg_LLMModel", None,
-                "A small, fast model is enough: it only picks account codes.")
+                "A small, fast, non-reasoning model is enough: it only picks account codes. "
+                 "Reasoning models can take minutes per batch.")
     row = field(row, "API key", "", "Cfg_LLMKey", None,
                 "The one thing to look after. Stored in this workbook only - keep the file in a "
                 "controlled folder. Never email the workbook with the key filled in.")
@@ -354,13 +350,6 @@ def _home_sheet(wb: Workbook) -> None:
     ws["B3"].font = Font(name="Segoe UI", size=13, color=SLATE)
     ws["B4"] = '=IF(Cfg_PeriodStart="","Set the period in Setup","Period "&TEXT(Cfg_PeriodStart,"dd mmm yyyy")&" to "&TEXT(Cfg_PeriodEnd,"dd mmm yyyy")&"  |  GST "&Cfg_GSTNumber)'
     ws["B4"].font = SUB_FONT
-
-    if LOGO_HOME.is_file():
-        logo = XLImage(str(LOGO_HOME))
-        logo.width = 110
-        logo.height = 110
-        logo.anchor = "G2"
-        ws.add_image(logo)
 
     cards = (
         ("KPI_Imported", "Imported", '=COUNTIF(tblTx[ID],"<>")'),
@@ -440,6 +429,7 @@ def _home_sheet(wb: Workbook) -> None:
     for offset, line in enumerate(lines, start=34):
         cell = ws.cell(row=offset, column=2, value=line)
         cell.font = BODY_FONT if line[:1].isdigit() else NOTE_FONT
+    _brand(ws, logo_anchor="H2", credit_row=46)
     ws.sheet_view.zoomScale = 110
 
 
@@ -1019,6 +1009,27 @@ def _guide_sheet(wb: Workbook) -> None:
         text.alignment = Alignment(wrap_text=True, vertical="top")
         ws.row_dimensions[row].height = 32 + 14 * body.count("\n")
         row += 2
+
+
+# Publisher credit. The logo ships beside the package; a missing file only
+# drops the picture, never the credit line.
+BRAND_NAME = "Mengma AI Labs"
+BRAND_URL = "https://www.mengmaailabs.com"
+BRAND_LOGO = Path(__file__).resolve().parent / "assets" / "mengma_logo.png"
+
+
+def _brand(ws, logo_anchor: str, credit_row: int) -> None:
+    if BRAND_LOGO.exists():
+        img = XLImage(str(BRAND_LOGO))
+        scale = 64 / img.height
+        img.height, img.width = 64, int(img.width * scale)
+        ws.add_image(img, logo_anchor)
+    cell = ws.cell(row=credit_row, column=2,
+                   value=f"EXCEL4GST - open source (Apache-2.0) - built by {BRAND_NAME}")
+    cell.font = NOTE_FONT
+    link = ws.cell(row=credit_row + 1, column=2, value=BRAND_URL)
+    link.hyperlink = BRAND_URL
+    link.font = Font(name="Segoe UI", size=9, color=ACCENT, underline="single")
 
 
 def build_workbook(

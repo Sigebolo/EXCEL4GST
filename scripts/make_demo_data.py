@@ -132,9 +132,92 @@ def write_vertical(path):
     wb.save(path)
 
 
+def write_story_statement(path):
+    """A 'hundreds of lines' statement for the cold open and the sorting trick (synthetic).
+
+    Repeated suppliers are spread through the period with varying suffixes, so sorting the
+    Description column A to Z gathers each supplier into one block. BP CONNECT is the big
+    block (20 lines) near the top of the sort, for the 'code one, coded twenty' shot.
+    """
+    import random
+
+    rng = random.Random(20250401)
+    suppliers = [  # (memo stem, suffixes, count, typical amount, spread)
+        ("BP CONNECT", ["NEWMARKET", "BOTANY", "PENROSE", "GREENLANE"], 20, -78.0, 25.0),
+        ("COUNTDOWN", ["HOWICK", "PONSONBY", "ST LUKES"], 16, -96.0, 40.0),
+        ("COFFEE CULTURE", ["PONSONBY", "NEWMARKET"], 18, -5.2, 1.5),
+        ("SPARK NZ", ["BROADBAND"], 3, -95.0, 0.0),
+        ("MERCURY ENERGY", ["DD"], 3, -212.0, 30.0),
+        ("Z ENERGY", ["1234 AUCKLAND", "5678 MANUKAU"], 9, -84.0, 20.0),
+        ("BUNNINGS", ["9421 AUCKLAND", "9433 MANUKAU"], 7, -64.0, 40.0),
+        ("WAREHOUSE STATIONERY", ["223"], 4, -38.0, 15.0),
+        ("NZ POST", ["SHOP"], 5, -14.0, 6.0),
+        ("AIR NEW ZEALAND", ["ONLINE"], 2, -389.0, 60.0),
+        ("CUSTOMER PAYMENT", ["INV"], 26, 1450.0, 900.0),
+        ("TRANSACTION FEE", [""], 12, -2.5, 0.5),
+        ("AUCKLAND COUNCIL", ["RATES"], 1, -640.0, 0.0),
+        ("AMI INSURANCE", ["POLICY 88231"], 3, -145.2, 0.0),
+        ("MICROSOFT 365", [""], 3, -32.0, 0.0),
+        ("FONG MEI CAFE", ["NEWMARKET"], 6, -58.0, 25.0),
+        ("KIWI BAKERY SUPPLIES LTD", [""], 6, -230.0, 60.0),
+    ]
+    rows = []
+    start = dt.date(2025, 1, 1)
+    for stem, suffixes, count, amount, spread in suppliers:
+        for i in range(count):
+            day = start + dt.timedelta(days=rng.randrange(0, 90))
+            suffix = suffixes[i % len(suffixes)]
+            if stem == "CUSTOMER PAYMENT":
+                suffix = "INV %d" % (1000 + rng.randrange(0, 900))
+            memo = ("%s %s" % (stem, suffix)).strip()
+            value = round(amount + rng.uniform(-spread, spread), 2)
+            rows.append((day, memo, value))
+    rows.sort(key=lambda r: (r[0], r[1]))
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Statement Jan-Mar 2025"
+    ws.append(["Date", "Description", "Amount", "Code"])
+    for c in range(1, 5):
+        ws.cell(row=1, column=c).font = Font(bold=True)
+    for day, memo, value in rows:
+        ws.append([day, memo, value, None])
+    for r in range(2, len(rows) + 2):
+        ws.cell(row=r, column=1).number_format = "dd/mm/yyyy"
+        ws.cell(row=r, column=3).number_format = "#,##0.00;[Red]-#,##0.00"
+    ws.column_dimensions["A"].width = 12
+    ws.column_dimensions["B"].width = 34
+    ws.column_dimensions["C"].width = 12
+    ws.column_dimensions["D"].width = 10
+    ws.freeze_panes = "A2"
+    wb.save(path)
+    return len(rows)
+
+
+# Rows coded by hand in the Q2 shot come back from memory in this one ("codes itself").
+NEXT_ROWS = [
+    ("28/06/2025", "KIWI BAKERY SUPPLIES LTD", -230.00),
+    ("29/06/2025", "GREEN THUMB GARDEN SERVICES", -185.00),
+    ("30/06/2025", "FONG MEI CAFE NEWMARKET", -42.50),
+]
+
+
+def write_next_statement(path, opening):
+    balance = opening
+    with open(path, "w", newline="", encoding="utf-8") as handle:
+        out = csv.writer(handle)
+        out.writerow(["Date", "Description", "Amount", "Balance"])
+        for date, memo, amount in NEXT_ROWS:
+            balance = round(balance + amount, 2)
+            out.writerow([date, memo, "%.2f" % amount, "%.2f" % balance])
+    return balance
+
+
 def main():
     os.makedirs(os.path.join(OUT, "old-workpapers"), exist_ok=True)
     closing = write_bank(os.path.join(OUT, "sample-bank-2025q2.csv"))
+    write_next_statement(os.path.join(OUT, "sample-bank-next.csv"), closing)
+    story_rows = write_story_statement(os.path.join(OUT, "story-statement-2025q1.xlsx"))
     write_horizontal(os.path.join(OUT, "old-workpapers", "GST_FY2024_horizontal.xlsx"))
     write_vertical(os.path.join(OUT, "old-workpapers", "GST_FY2023_vertical.xlsx"))
     with open(os.path.join(OUT, "README.txt"), "w", encoding="utf-8") as handle:
@@ -151,7 +234,11 @@ def main():
             "sample-bank-2025q2.csv: import after eating the old workpapers.\n"
             "  KIWI BAKERY SUPPLIES and GREEN THUMB GARDEN are new: left for the LLM.\n"
             "  The two COFFEE CULTURE lines on 08/04 are both real and must both import.\n"
-            % (OPENING_BALANCE, closing))
+            "sample-bank-next.csv: import into the same workbook after coding the bakery and the\n"
+            "  garden service by hand - they come back coded from memory ('codes itself').\n"
+            "story-statement-2025q1.xlsx: %d lines for the cold open and the sorting trick;\n"
+            "  sort Description A-Z and BP CONNECT gathers into one 20-line block.\n"
+            % (OPENING_BALANCE, closing, story_rows))
     print("demo data written to %s (closing balance %.2f)" % (OUT, closing))
 
 
