@@ -689,7 +689,7 @@ End Function
 
 ' Minimal RFC4180: quoted fields, doubled quotes inside them, commas inside
 ' quotes. Bank memos contain commas, so this cannot be a Split().
-Private Function ParseCsvLine(ByVal line As String) As String()
+Public Function ParseCsvLine(ByVal line As String) As String()
     Dim fields() As String
     Dim field As String
     Dim i As Long
@@ -732,7 +732,7 @@ Private Function ParseCsvLine(ByVal line As String) As String()
     ParseCsvLine = fields
 End Function
 
-Private Function CsvLine(ByVal values As Variant) As String
+Public Function CsvLine(ByVal values As Variant) As String
     Dim i As Long
     Dim out As String
     For i = LBound(values) To UBound(values)
@@ -755,7 +755,7 @@ End Function
 
 ' UTF-8 through ADODB when it is available (NZ memos carry macrons), with a
 ' plain ANSI file fallback so the feature still works on an odd install.
-Private Function ReadAllText(ByVal path As String) As String
+Public Function ReadAllText(ByVal path As String) As String
     Dim stream As Object
     Dim fnum As Integer
     Dim line As String
@@ -795,7 +795,7 @@ Failed:
     ReadAllText = ""
 End Function
 
-Private Function WriteAllText(ByVal path As String, ByVal text As String) As Boolean
+Public Function WriteAllText(ByVal path As String, ByVal text As String) As Boolean
     Dim stream As Object
     Dim fnum As Integer
 

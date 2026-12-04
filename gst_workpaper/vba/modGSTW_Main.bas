@@ -39,6 +39,19 @@ Fail:
     ReportError "Import bank file", Err.Description
 End Sub
 
+' Step 0: read the client's old workpapers once. The History module owns the
+' work; this wrapper keeps the button pattern and the audit trail consistent.
+Public Sub GSTW_EatOldWorkpapers()
+    On Error GoTo Fail
+    AuditLog "Step", "Eat old workpapers"
+    EatOldWorkpapers
+    RefreshStatus
+    Exit Sub
+
+Fail:
+    ReportError "Eat old workpapers", Err.Description
+End Sub
+
 Public Sub GSTW_AutoCode()
     Dim result As String
 

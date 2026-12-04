@@ -432,3 +432,118 @@ def test_number_formats_are_formats_not_help_text(tmp_path):
     codes = re.findall(r'formatCode="([^"]*)"', styles)
     bad = [c for c in codes if ". " in c or len(c) > 40]
     assert not bad, bad
+# --- Eat old workpapers: heading resolution and the mapping list -----------
+
+def test_history_sheet_carries_the_mapping_contract(workbook):
+    """The mapping list is the one place the accountant is asked, so its
+    columns, dropdown and helper list are part of the contract."""
+    assert builder.HISTORY in workbook.sheetnames
+    assert workbook.sheetnames.index(builder.HISTORY) == workbook.sheetnames.index(builder.MEMORY) + 1
+
+    ws = workbook[builder.HISTORY]
+    history = ws.tables["tblHistory"]
+    assert [c.name for c in history.tableColumns] == [
+        "File", "Sheet", "Row", "Layout", "Payee", "Heading", "Code", "Status", "Reason",
+    ]
+    mapping = ws.tables["tblHeaderMap"]
+    assert [c.name for c in mapping.tableColumns] == [
+        "Heading", "Rows", "Samples", "Code", "Status", "New Type", "New GST",
+    ]
+
+    # The hidden list is what makes "Add as new account" reachable from the
+    # same dropdown as a chart code: the macro takes the leading token.
+    choices = [ws.cell(row=r, column=11).value for r in range(5, 45)]
+    choices = [c for c in choices if c]
+    assert "IGNORE" in choices
+    assert "NEW - Add as new account" in choices
+    assert any(c.startswith("310 Accounting fees") for c in choices)
+    assert ws.column_dimensions["K"].hidden
+
+    formulas = [str(dv.formula1).lstrip("=") for dv in ws.data_validations.dataValidation]
+    assert "$K$5:$K$400" in formulas, formulas
+    assert '"Vertical,Horizontal,Skip"' in formulas
+    mapping_statuses = next(f for f in formulas if "Auto (chart)" in f)
+    assert "Choose" in mapping_statuses and "New account" in mapping_statuses
+
+
+def test_setup_offers_a_header_map_beside_the_memory(workbook):
+    assert "Cfg_HeaderMapPath" in workbook.defined_names
+    assert _named_cell(workbook, "Cfg_HeaderMapPath").value == "GST_HeaderMap.csv"
+    cell = _named_cell(workbook, "Cfg_HeaderMapPath")
+    assert workbook[builder.SETUP].cell(row=cell.row, column=cell.column - 1).value == "Header map file"
+
+
+def test_history_module_resolves_headings_without_guessing():
+    """One normal form, one exact match, one remembered file - never a guess."""
+    source = (kit.VBA_DIR / "modGSTW_History.bas").read_text(encoding="utf-8")
+
+    assert "Option Explicit" in source
+    assert "Public Function NormHeading" in source
+    assert "Public Function ResolveHeading" in source
+    # Resolution compares the normalised heading with the chart, then the map.
+    assert 'NormHeading(CellText(coa, i, "Code")) = norm' in source
+    assert 'NormHeading(CellText(coa, i, "Account")) = norm' in source
+    assert "headerMap.Exists(norm)" in source
+    assert 'ResolveHeading = "IGNORE"' not in source  # IGNORE comes from the map value
+
+    # Read-only source files, always closed without saving.
+    assert "ReadOnly:=True" in source
+    assert "SaveChanges:=False" in source
+    # The run cannot call the model and cannot need a key.
+    assert "Cfg_LLMKey" not in source
+
+
+def test_header_map_file_contract_matches_what_is_read_back():
+    source = (kit.VBA_DIR / "modGSTW_History.bas").read_text(encoding="utf-8")
+
+    header_call = re.search(r'CsvLine\(Array\("Heading".*?\)\)', source, re.S)
+    assert header_call, "the header map writer has no header row"
+    assert set(re.findall(r'"([^"]+)"', header_call.group(0))) == {"Heading", "Code", "Set By", "Set At"}
+    assert 'DEFAULT_MAP_FILE As String = "GST_HeaderMap.csv"' in source
+    assert 'CfgText("Cfg_HeaderMapPath")' in source
+
+    # Same folder rule as the memory file: a bare name sits beside the workbook.
+    assert "ThisWorkbook.Path" in source
+    assert "SaveHeaderMap" in source and "LoadHeaderMap" in source
+
+    # The readers and writers are the memory file's, made public rather than copied.
+    learn = (kit.VBA_DIR / "modGSTW_Learn.bas").read_text(encoding="utf-8")
+    for name in ("WriteAllText", "CsvLine", "ParseCsvLine", "ReadAllText"):
+        assert f"Public Function {name}" in learn, name
+
+
+def test_add_as_new_account_extends_the_chart_from_a_heading():
+    """V4.1/V4.2: the client's old heading becomes the client's account."""
+    source = (kit.VBA_DIR / "modGSTW_History.bas").read_text(encoding="utf-8")
+
+    assert 'CODE_NEW As String = "NEW"' in source
+    assert 'NEW_CAPTION As String = "NEW - Add as new account"' in source
+    assert "Private Function AddAsNewAccount" in source
+
+    # Next free expense code, 300-499 in tens.
+    assert "For candidate = 300 To 499 Step 10" in source
+    # The heading as written is the Account; the table is resized, not left behind.
+    assert "target.Offset(0, 1).Value = heading" in source
+    assert "coa.Resize coa.Range.Resize(" in source
+    # Active Y, and the Judgement column is not decided by this macro.
+    assert 'target.Offset(0, 5).Value = "Y"' in source
+    assert "Judgement" in source
+
+    # The mapping answer that produced the row is written to the header map.
+    assert "headerMap(norm) = code" in source
+
+
+def test_history_buttons_and_step_zero_are_wired():
+    ui = (kit.VBA_DIR / "modGSTW_UI.bas").read_text(encoding="utf-8")
+    main = (kit.VBA_DIR / "modGSTW_Main.bas").read_text(encoding="utf-8")
+
+    assert '"0   Eat old workpapers"' in ui
+    assert ui.index('"0   Eat old workpapers"') < ui.index('"1   Import bank file"')
+    assert '"GSTW_EatOldWorkpapers"' in ui
+    assert "Public Sub GSTW_EatOldWorkpapers" in main
+    assert '"Scan again", "ScanAgain"' in ui
+    assert '"Finish", "FinishHistory"' in ui
+    assert "Public Sub ScanAgain" in (kit.VBA_DIR / "modGSTW_History.bas").read_text(encoding="utf-8")
+    assert "Public Sub FinishHistory" in (kit.VBA_DIR / "modGSTW_History.bas").read_text(encoding="utf-8")
+    # The History buttons are drawn on their own sheet, not on Home.
+    assert "Actions(SHEET_HISTORY)" in ui

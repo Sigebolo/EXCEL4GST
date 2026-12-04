@@ -33,17 +33,21 @@ RETURN = "GST101"
 WORKPAPER = "Workpaper"
 CHECKS = "Checks"
 MEMORY = "Memory"
+HISTORY = "History"
 LLMLOG = "LLMLog"
 AUDIT = "Audit"
 GUIDE = "Guide"
 
-SHEETS = (HOME, SETUP, COA, BANK, CODING, RETURN, WORKPAPER, CHECKS, MEMORY, LLMLOG, AUDIT, GUIDE)
+SHEETS = (HOME, SETUP, COA, BANK, CODING, RETURN, WORKPAPER, CHECKS, MEMORY, HISTORY,
+          LLMLOG, AUDIT, GUIDE)
 
 # --- Table names and columns (VBA looks columns up by these exact headers) ---
 T_COA = "tblCOA"
 T_TX = "tblTx"
 T_CODING = "tblCoding"
 T_MEMORY = "tblMemory"
+T_HISTORY = "tblHistory"
+T_HEADERMAP = "tblHeaderMap"
 
 COA_COLS = ("Code", "Account", "Type", "GST Treatment", "Keywords", "Active", "Notes")
 TX_COLS = ("ID", "Date", "Memo", "Amount", "Balance", "Source", "Fingerprint", "Imported")
@@ -55,6 +59,20 @@ CODING_COLS = (
 MEMORY_COLS = (
     "Key", "Amount", "Code", "Uses", "Trust", "Source", "Last Seen", "Workpaper", "Sample",
 )
+HISTORY_COLS = ("File", "Sheet", "Row", "Layout", "Payee", "Heading", "Code", "Status", "Reason")
+HEADERMAP_COLS = ("Heading", "Rows", "Samples", "Code", "Status", "New Type", "New GST")
+
+# The mapping list's Code dropdown is a hidden list on History: one entry per
+# chart account ("310 Accounting fees"), plus the two non-account choices. The
+# macros take the leading token, so "310 ..." resolves to code 310.
+CODE_IGNORE = "IGNORE"
+CODE_NEW = "NEW - Add as new account"
+CODE_CHOICES_HEADER_ROW = 4
+CODE_CHOICES_COL = "K"
+
+LAYOUTS = ("Vertical", "Horizontal", "Skip")
+HISTORY_STATUSES = ("Ready", "Needs mapping", "Ignored", "Split row", "Skipped")
+MAPPING_STATUSES = ("Auto (chart)", "Auto (remembered)", "Choose", "Ignored", "New account")
 
 GST_TREATMENTS = ("Standard", "Standard 50%", "Zero", "Exempt", "None")
 ACCOUNT_TYPES = ("Income", "Expense", "Asset", "Liability", "Equity")
@@ -261,6 +279,9 @@ def _setup_sheet(wb: Workbook) -> None:
     row = field(row, "Memory file", "GST_Memory.csv", "Cfg_MemoryPath", None,
                 "Where learned codes live. A bare file name sits beside the workbook; a full path lets "
                 "every job for this client share one memory.")
+    row = field(row, "Header map file", "GST_HeaderMap.csv", "Cfg_HeaderMapPath", None,
+                "The heading-to-code decisions made on the History sheet. Same folder rule as the "
+                "memory file, so every job for this client asks each heading only once.")
     learn_auto_row = row
     row = field(row, "Learn automatically", "Y", "Cfg_LearnAuto", None,
                 "Y adds reviewed, hand-typed and accepted LLM codes to the memory file on every build. "
@@ -341,12 +362,14 @@ def _home_sheet(wb: Workbook) -> None:
     ws["B11"].font = NOTE_FONT
     ws.merge_cells("B11:H11")
 
-    ws["B30"] = "The only setting to maintain is the LLM API key"
-    ws["B30"].font = Font(name="Calibri", size=12, bold=True, color=ACCENT)
+    ws["B32"] = "The only setting to maintain is the LLM API key"
+    ws["B32"].font = Font(name="Calibri", size=12, bold=True, color=ACCENT)
     lines = (
         "Setup holds the client, the period and the key. The key is the one thing you look after;",
         "the macros, the GST boxes and the workpaper look after themselves.",
         "",
+        "0. Eat old workpapers - reads last year's workpapers once and turns their coding into",
+        "   memory. A heading the chart does not know is asked once, on the History sheet.",
         "1. Import bank file - reads the CSV, refuses duplicates, then codes with the rules and",
         "   rebuilds the workpaper in the same click. No second button to remember.",
         "2. Auto-code - this workbook's payee memory, then codes learned from earlier workpapers, then",
@@ -356,7 +379,7 @@ def _home_sheet(wb: Workbook) -> None:
         "",
         "Cells with a green fill are inputs. Everything else is calculated or written by the macros.",
     )
-    for offset, line in enumerate(lines, start=31):
+    for offset, line in enumerate(lines, start=33):
         cell = ws.cell(row=offset, column=2, value=line)
         cell.font = BODY_FONT if line[:1].isdigit() else NOTE_FONT
     ws.sheet_view.zoomScale = 110
@@ -694,6 +717,102 @@ def _memory_sheet(wb: Workbook) -> None:
     ws.freeze_panes = f"A{header_row + 1}"
 
 
+def _history_sheet(wb: Workbook, coa) -> None:
+    """The asking surface: one row per unknown heading, one row per source row.
+
+    The Code dropdown is a hidden list in column K rather than a reference to
+    ``tblCOA[Code]``: the accountant must also be able to say IGNORE or NEW, and
+    a list of codes alone cannot carry that. The macros rewrite the list from
+    the chart at scan time, so an account added by hand is offered next time.
+    """
+    ws = wb.create_sheet(HISTORY)
+    ws.sheet_properties.tabColor = "7C3AED"
+    ws.sheet_view.showGridLines = False
+    ws["A1"] = "Old workpapers"
+    ws["A1"].font = TITLE_FONT
+    ws["A2"] = ("Point Eat old workpapers at a folder of old files once. A heading the chart does not "
+                "know is asked here, one line per heading: pick a code, add it as a new account, or "
+                "ignore the column. The answer is saved beside the workbook and never asked again.")
+    ws["A2"].font = NOTE_FONT
+    ws["A2"].alignment = Alignment(wrap_text=True, vertical="center")
+    ws.merge_cells("A2:I2")
+    ws.row_dimensions[2].height = 40
+
+    widths = {"A": 32, "B": 12, "C": 34, "D": 20, "E": 34, "F": 20, "G": 18, "H": 16, "I": 40}
+    for col, width in widths.items():
+        ws.column_dimensions[col].width = width
+
+    # Buttons are drawn here by the macros (row 4 and row 6, column B).
+    for r in (4, 6):
+        ws.row_dimensions[r].height = 26
+    ws.row_dimensions[5].height = 6
+
+    ws["A8"] = "Mapping list - answer once per heading"
+    ws["A8"].font = Font(name="Calibri", size=11, bold=True, color=ACCENT)
+
+    header_row = 9
+    _header_row(ws, header_row, HEADERMAP_COLS, width={
+        "Heading": 32, "Rows": 12, "Samples": 34, "Code": 20,
+        "Status": 18, "New Type": 20, "New GST": 18,
+    })
+    for c in range(1, len(HEADERMAP_COLS) + 1):
+        ws.cell(row=header_row + 1, column=c).fill = PAPER_FILL
+    ws.cell(row=header_row + 1, column=4).fill = ACCENT_FILL  # green: the only input
+    _add_table(ws, T_HEADERMAP, f"A{header_row}:G{header_row + 1}", style="TableStyleMedium2")
+
+    ws["A12"] = "Rows read from the old workpapers"
+    ws["A12"].font = Font(name="Calibri", size=11, bold=True, color=ACCENT)
+
+    history_row = 13
+    _header_row(ws, history_row, HISTORY_COLS, width={
+        "File": 32, "Sheet": 12, "Row": 34, "Layout": 20, "Payee": 34,
+        "Heading": 20, "Code": 18, "Status": 16, "Reason": 40,
+    })
+    for c in range(1, len(HISTORY_COLS) + 1):
+        ws.cell(row=history_row + 1, column=c).fill = PAPER_FILL
+    _add_table(ws, T_HISTORY, f"A{history_row}:I{history_row + 1}", style="TableStyleLight9")
+    ws.freeze_panes = f"A{header_row + 1}"
+
+    # Hidden helper list for the Code dropdown.
+    ws.cell(row=CODE_CHOICES_HEADER_ROW, column=11, value="Code choices").font = NOTE_FONT
+    _write_code_choices(ws, coa or DEFAULT_COA)
+    ws.column_dimensions["K"].hidden = True
+    ws.column_dimensions["L"].hidden = True
+
+    code_dv = DataValidation(type="list", formula1="=$K$5:$K$400", allow_blank=True)
+    status_map_dv = DataValidation(type="list", formula1='"' + ",".join(MAPPING_STATUSES) + '"',
+                                   allow_blank=True)
+    new_type_dv = DataValidation(type="list", formula1='"' + ",".join(ACCOUNT_TYPES) + '"',
+                                 allow_blank=True)
+    new_gst_dv = DataValidation(type="list", formula1='"' + ",".join(GST_TREATMENTS) + '"',
+                                allow_blank=True)
+    for dv in (code_dv, status_map_dv, new_type_dv, new_gst_dv):
+        ws.add_data_validation(dv)
+    code_dv.add(f"D{header_row + 1}:D{header_row + 400}")
+    status_map_dv.add(f"E{header_row + 1}:E{header_row + 400}")
+    new_type_dv.add(f"F{header_row + 1}:F{header_row + 400}")
+    new_gst_dv.add(f"G{header_row + 1}:G{header_row + 400}")
+
+    layout_dv = DataValidation(type="list", formula1='"' + ",".join(LAYOUTS) + '"', allow_blank=True)
+    history_status_dv = DataValidation(type="list", formula1='"' + ",".join(HISTORY_STATUSES) + '"',
+                                       allow_blank=True)
+    ws.add_data_validation(layout_dv)
+    ws.add_data_validation(history_status_dv)
+    layout_dv.add(f"D{history_row + 1}:D{history_row + 2000}")
+    history_status_dv.add(f"H{history_row + 1}:H{history_row + 2000}")
+
+
+def _write_code_choices(ws, coa) -> None:
+    """Rewrite the hidden mapping-list dropdown from a chart."""
+    first = CODE_CHOICES_HEADER_ROW + 1
+    for row in range(first, first + 400):
+        ws.cell(row=row, column=11).value = None
+    choices = [f"{code} {account}" for code, account, *_rest in coa]
+    choices += [CODE_IGNORE, CODE_NEW]
+    for offset, choice in enumerate(choices, start=first):
+        ws.cell(row=offset, column=11, value=choice).font = NOTE_FONT
+
+
 def _log_sheet(wb: Workbook, name: str, title: str, columns: tuple, widths: dict) -> None:
     ws = wb.create_sheet(name)
     ws.sheet_properties.tabColor = "94A3B8"
@@ -712,6 +831,10 @@ def _guide_sheet(wb: Workbook) -> None:
     ws["B2"] = "How this workbook runs"
     ws["B2"].font = TITLE_FONT
     sections = [
+        ("Start here with old workpapers", "If this client has GST workpapers from earlier years, press 0 above step 1 and "
+                                           "point it at the folder. Any layout, accounts across the top or a code column. "
+                                           "A heading the chart does not know is asked once on History; the answer is "
+                                           "remembered beside the workbook. The old files are read-only and never change."),
         ("1. Fill Setup", "Client, period, GST number, and the LLM API key. Nothing else needs maintaining."),
         ("2. Import the bank file", "Import bank file reads the CSV exactly as the bank exported it. Dates and amounts are "
                                     "normalised, duplicates are refused, and the raw memo is kept for audit. "
@@ -765,6 +888,11 @@ def build_workbook(
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
 
+    # The chart is read twice (History's dropdown, then tblCOA); a one-shot
+    # iterable would be empty the second time.
+    if coa is not None:
+        coa = list(coa)
+
     wb = Workbook()
     wb.remove(wb.active)
     wb.calculation.fullCalcOnLoad = True
@@ -778,6 +906,7 @@ def build_workbook(
     _workpaper_sheet(wb)
     _checks_sheet(wb)
     _memory_sheet(wb)
+    _history_sheet(wb, coa)
     _log_sheet(wb, LLMLOG, "LLM request log", (
         "Request", "Timestamp", "Model", "Rows", "Prompt tokens", "Completion tokens",
         "Latency ms", "HTTP", "Response hash", "Note",
@@ -863,6 +992,7 @@ def _apply_setup_values(wb: Workbook, *, client, period, coa) -> None:
                     cell.number_format = "@"
         last = header_row + max(len(rows), 1)
         sheet.tables[T_COA].ref = f"A{header_row}:G{last}"
+        _write_code_choices(wb[HISTORY], rows)
 
 
 def workbook_filename(client_name: str = "", start=None, end=None) -> str:
