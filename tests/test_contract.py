@@ -920,6 +920,42 @@ def test_finish_error_popup_is_plain_but_audit_keeps_the_source():
     assert 'AuditLog "ERROR " & step, logged' in report
 
 
+def test_mapping_error_stops_finish_instead_of_reporting_zero_remaining():
+    """Deleting tblHeaderMap makes ApplyMappingList's RequireTbl raise. That
+    error must reach FinishHistory's Fail handler so the user sees a stop, and
+    it must never fall out as '0 headings remaining' or a silent success."""
+    text = (kit.VBA_DIR / "modGSTW_History.bas").read_text(encoding="utf-8")
+    apply = _vba_proc(text, "Private Function ApplyMappingList()", "\nEnd Function")
+    finish = _vba_proc(text, "Public Sub FinishHistory(", "\nEnd Sub")
+
+    # The only value ApplyMappingList returns is the real remaining count;
+    # there is no `ApplyMappingList = 0` escape on the error path.
+    assert "ApplyMappingList = 0" not in apply
+    assert re.findall(r"^\s*ApplyMappingList = .*$", apply, re.MULTILINE) == [
+        '    ApplyMappingList = CountStatus("Needs mapping")'
+    ]
+
+    # The mapping error is raised only after the re-entry guard and events
+    # are restored, so Finish can be run again after the error.
+    raise_line = 'Err.Raise vbObjectError + 7001, "ApplyMappingList", failMessage'
+    assert apply.index("failMessage = Err.Description") < apply.index("Err.Clear")
+    assert apply.index("Application.EnableEvents = prevEvents") < apply.index(raise_line)
+    assert apply.index("inMappingApply = False") < apply.index(raise_line)
+
+    # FinishHistory arms its handler before it can call ApplyMappingList, and
+    # the Fail handler reports the stop (one ERROR Finish audit row).
+    assert "On Error GoTo Fail" in finish
+    call = finish.index("remaining = ApplyMappingList()")
+    assert finish.index("On Error GoTo Fail") < call
+    fail = finish[finish.index("\nFail:"):]
+    assert "ReportError" in fail
+
+    # The error fires before Memory is loaded, learned or saved, so a failed
+    # mapping leaves Memory untouched (0 new rows).
+    for memory_step in ("EnsureMemoryLoaded", "LearnHistory(", "SaveMemory"):
+        assert call < finish.index(memory_step), memory_step
+
+
 def test_finish_and_scan_stop_on_old_template_with_accountant_words():
     """Old-template workbooks (no History tables) stop Finish and Scan before
     LoadHeaderMap with the same plain, three-part accountant message - never
@@ -936,6 +972,9 @@ def test_finish_and_scan_stop_on_old_template_with_accountant_words():
     scan = _vba_proc(text, "Private Sub RunScan(", "\nEnd Sub")
     assert check in scan
     assert "WarnOldTemplate" in scan
+    # The guard must run before the RequireTbl calls that would otherwise
+    # raise the technical missing-table error.
+    assert scan.index(check) < scan.index("RequireTbl")
 
     words = _vba_proc(text, "Private Sub WarnOldTemplate()", "\nEnd Sub")
     assert "older template" in words
