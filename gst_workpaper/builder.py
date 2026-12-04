@@ -78,26 +78,35 @@ MONEY = '#,##0.00;[Red](#,##0.00)'
 DATE_FMT = "dd mmm yyyy"
 
 # --- Palette / styles ---
-INK = "1F2937"
+# One accent, neutral everything else (Tailwind slate + indigo scale).
+INK = "0F172A"
 SLATE = "475569"
 MUTED = "64748B"
-ACCENT = "0F766E"
-PAPER = "F8FAFC"
+ACCENT = "334155"
+PAPER = "FFFFFF"
 LINE = "E2E8F0"
+TAB_NEUTRAL = "CBD5E1"
+# Shades offered for the step buttons (Setup > Button colour); VBA maps the
+# same names in modGSTW_UI.ButtonColour, and also accepts any #RRGGBB.
+BUTTON_COLOURS = ("Slate", "Graphite", "Navy", "Steel", "Teal", "Forest", "Plum", "Copper")
+# Status tints: pale fill, strong text. Meaning only, never decoration.
+BAD_FILL, BAD_TEXT = "FEF2F2", "B91C1C"
+WARN_FILL, WARN_TEXT = "FFFBEB", "B45309"
+GOOD_FILL, GOOD_TEXT = "F0FDF4", "15803D"
 
-TITLE_FONT = Font(name="Calibri", size=22, bold=True, color=INK)
-SUB_FONT = Font(name="Calibri", size=11, color=MUTED)
-LABEL_FONT = Font(name="Calibri", size=10, bold=True, color=SLATE)
-HEAD_FONT = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
-BODY_FONT = Font(name="Calibri", size=10, color=INK)
-BOLD_FONT = Font(name="Calibri", size=10, bold=True, color=INK)
-NOTE_FONT = Font(name="Calibri", size=9, italic=True, color=MUTED)
+TITLE_FONT = Font(name="Segoe UI", size=22, bold=True, color=INK)
+SUB_FONT = Font(name="Segoe UI", size=11, color=MUTED)
+LABEL_FONT = Font(name="Segoe UI", size=10, bold=True, color=SLATE)
+HEAD_FONT = Font(name="Segoe UI", size=10, bold=True, color=SLATE)
+BODY_FONT = Font(name="Segoe UI", size=10, color=INK)
+BOLD_FONT = Font(name="Segoe UI", size=10, bold=True, color=INK)
+NOTE_FONT = Font(name="Segoe UI", size=9, italic=True, color=MUTED)
 
-HEAD_FILL = PatternFill("solid", fgColor=INK)
-LABEL_FILL = PatternFill("solid", fgColor="F1F5F9")
-ACCENT_FILL = PatternFill("solid", fgColor="ECFDF5")
+HEAD_FILL = PatternFill("solid", fgColor="F1F5F9")
+LABEL_FILL = PatternFill("solid", fgColor="F8FAFC")
+ACCENT_FILL = PatternFill("solid", fgColor="FEFCE8")
 PAPER_FILL = PatternFill("solid", fgColor=PAPER)
-TOTAL_FILL = PatternFill("solid", fgColor="F1F5F9")
+TOTAL_FILL = PatternFill("solid", fgColor="F8FAFC")
 THIN = Side(style="thin", color=LINE)
 BOX = Border(bottom=THIN)
 
@@ -125,7 +134,7 @@ def _header_row(ws, row: int, headers: Iterable[str], start_col: int = 1, width:
                 ws.column_dimensions[get_column_letter(idx)].width = col_width
 
 
-def _add_table(ws, name: str, ref: str, style: str = "TableStyleMedium2") -> Table:
+def _add_table(ws, name: str, ref: str, style: str = "TableStyleLight1") -> Table:
     table = Table(displayName=name, ref=ref)
     table.tableStyleInfo = TableStyleInfo(
         name=style,
@@ -205,7 +214,7 @@ COA_JUDGEMENT = {"360", "370", "375", "390", "480"}
 
 def _setup_sheet(wb: Workbook) -> None:
     ws = wb.create_sheet(SETUP)
-    ws.sheet_properties.tabColor = SLATE
+    ws.sheet_properties.tabColor = TAB_NEUTRAL
     ws.column_dimensions["A"].width = 3
     ws.column_dimensions["B"].width = 30
     ws.column_dimensions["C"].width = 46
@@ -218,7 +227,7 @@ def _setup_sheet(wb: Workbook) -> None:
 
     def block(row: int, title: str) -> int:
         cell = ws.cell(row=row, column=2, value=title)
-        cell.font = Font(name="Calibri", size=11, bold=True, color=ACCENT)
+        cell.font = Font(name="Segoe UI", size=11, bold=True, color=ACCENT)
         ws.row_dimensions[row].height = 22
         return row + 1
 
@@ -288,6 +297,17 @@ def _setup_sheet(wb: Workbook) -> None:
                 "Y adds reviewed, hand-typed and accepted LLM codes to the memory file on every build. "
                 "Set N to keep this workbook from teaching the file.")
 
+    row += 1
+    row = block(row, "Appearance")
+    colour_row = row
+    row = field(row, "Button colour", "Slate", "Cfg_ButtonColour", None,
+                "Colour of the step buttons on Home and History. Pick a shade, or type your own "
+                "as #RRGGBB (for example #1F3A5F). The buttons redraw as soon as you change it.")
+    colour_dv = DataValidation(type="list", formula1='"' + ",".join(BUTTON_COLOURS) + '"',
+                               allow_blank=True, showErrorMessage=False)
+    ws.add_data_validation(colour_dv)
+    colour_dv.add(f"C{colour_row}")
+
     order_dv = DataValidation(type="list", formula1='"DMY,MDY,Auto"', allow_blank=False)
     ws.add_data_validation(order_dv)
     order_dv.add("C12")
@@ -297,7 +317,7 @@ def _setup_sheet(wb: Workbook) -> None:
     learn_dv.add(f"C{learn_auto_row}")
 
     row += 1
-    ws.cell(row=row, column=2, value="Notes").font = Font(name="Calibri", size=11, bold=True, color=ACCENT)
+    ws.cell(row=row, column=2, value="Notes").font = Font(name="Segoe UI", size=11, bold=True, color=ACCENT)
     notes = (
         "1. Fill the key once on the Setup sheet. The workbook keeps it there, and nowhere else.",
         "2. The key is sent only to the endpoint above, from this workbook, over HTTPS.",
@@ -325,7 +345,7 @@ def _home_sheet(wb: Workbook) -> None:
     ws["B2"] = "GST WORKPAPER"
     ws["B2"].font = TITLE_FONT
     ws["B3"] = "=Cfg_ClientName"
-    ws["B3"].font = Font(name="Calibri", size=13, color=SLATE)
+    ws["B3"].font = Font(name="Segoe UI", size=13, color=SLATE)
     ws["B4"] = '=IF(Cfg_PeriodStart="","Set the period in Setup","Period "&TEXT(Cfg_PeriodStart,"dd mmm yyyy")&" to "&TEXT(Cfg_PeriodEnd,"dd mmm yyyy")&"  |  GST "&Cfg_GSTNumber)'
     ws["B4"].font = SUB_FONT
 
@@ -341,11 +361,12 @@ def _home_sheet(wb: Workbook) -> None:
     col = 2
     for name, label, formula in cards:
         head = ws.cell(row=6, column=col, value=label)
-        head.font = Font(name="Calibri", size=9, bold=True, color="FFFFFF")
-        head.fill = PatternFill("solid", fgColor=SLATE)
+        head.font = Font(name="Segoe UI", size=9, bold=True, color=MUTED)
+        head.fill = PatternFill("solid", fgColor="F8FAFC")
+        head.border = BOX
         head.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
         value = ws.cell(row=7, column=col, value=formula)
-        value.font = Font(name="Calibri", size=18, bold=True, color=INK)
+        value.font = Font(name="Segoe UI", size=18, bold=True, color=INK)
         value.fill = PAPER_FILL
         value.alignment = Alignment(horizontal="center", vertical="center")
         value.border = BOX
@@ -357,18 +378,19 @@ def _home_sheet(wb: Workbook) -> None:
     ws.row_dimensions[7].height = 34
 
     # A card that needs a person turns amber or red, so the eye goes there first.
-    for name, colour in (("KPI_Review", "FEF3C7"), ("KPI_Uncoded", "FEE2E2"),
-                         ("KPI_ChecksFailed", "FEE2E2")):
+    for name, fill, text in (("KPI_Review", WARN_FILL, WARN_TEXT), ("KPI_Uncoded", BAD_FILL, BAD_TEXT),
+                             ("KPI_ChecksFailed", BAD_FILL, BAD_TEXT)):
         index = [c[0] for c in cards].index(name)
         ref = f"{get_column_letter(2 + index)}7"
         ws.conditional_formatting.add(ref, CellIsRule(
-            operator="greaterThan", formula=["0"], fill=PatternFill("solid", fgColor=colour)))
+            operator="greaterThan", formula=["0"], fill=PatternFill("solid", fgColor=fill),
+            font=Font(color=text, bold=True)))
 
     # One line that always says what to do next, worked out from the cards.
     ws["B8"] = "Next step"
-    ws["B8"].font = Font(name="Calibri", size=10, bold=True, color=SLATE)
+    ws["B8"].font = Font(name="Segoe UI", size=10, bold=True, color=SLATE)
     ws["C8"] = ('=IF(OR(Cfg_PeriodStart="",Cfg_GSTNumber=""),'
-                '"Fill in the green cells on the Setup sheet (GST number and period).",'
+                '"Fill in the shaded cells on the Setup sheet (GST number and period).",'
                 'IF(KPI_Imported=0,"Press 1 Import bank file.",'
                 'IF(KPI_Uncoded>0,KPI_Uncoded&" line(s) have no code: press 3 to code them with the AI, '
                 'or type codes on the Coding sheet.",'
@@ -376,19 +398,19 @@ def _home_sheet(wb: Workbook) -> None:
                 'then press 4 Build workpaper and checks.",'
                 'IF(KPI_ChecksFailed>0,"Open the Checks sheet: "&KPI_ChecksFailed&" check(s) are red.",'
                 '"All checks pass. Read GST101, then clear the API key before you send the file.")))))')
-    ws["C8"].font = Font(name="Calibri", size=12, bold=True, color=ACCENT)
+    ws["C8"].font = Font(name="Segoe UI", size=12, bold=True, color=ACCENT)
     ws.merge_cells("C8:H8")
     ws.row_dimensions[8].height = 24
 
     ws["B10"] = "Run"
-    ws["B10"].font = Font(name="Calibri", size=11, bold=True, color=ACCENT)
+    ws["B10"].font = Font(name="Segoe UI", size=11, bold=True, color=ACCENT)
     ws["B11"] = ("No buttons below? Click Enable Content on the yellow bar at the top of Excel, then close "
                  "and reopen this file. Each button is one step; Run steps 2-4 does steps 2 to 4 in order.")
-    ws["B11"].font = Font(name="Calibri", size=10, italic=True, color="92400E")
+    ws["B11"].font = NOTE_FONT
     ws.merge_cells("B11:H11")
 
-    ws["B33"] = "Before the first job: fill the green cells on Setup"
-    ws["B33"].font = Font(name="Calibri", size=12, bold=True, color=ACCENT)
+    ws["B33"] = "Before the first job: fill the shaded cells on Setup"
+    ws["B33"].font = Font(name="Segoe UI", size=12, bold=True, color=ACCENT)
     lines = (
         "Setup holds the client, GST number, period, opening bank balance and the AI key.",
         "After that the macros, the GST boxes and the workpaper look after themselves.",
@@ -400,7 +422,7 @@ def _home_sheet(wb: Workbook) -> None:
         "3. LLM code - the model codes only rows the rules could not prove and the memory has not seen.",
         "4. Build workpaper - rewrites the summary, the needs-attention list and the checks.",
         "",
-        "Cells with a green fill are inputs. Everything else is calculated or written by the macros.",
+        "Shaded cells are inputs. Everything else is calculated or written by the macros.",
     )
     for offset, line in enumerate(lines, start=34):
         cell = ws.cell(row=offset, column=2, value=line)
@@ -410,7 +432,7 @@ def _home_sheet(wb: Workbook) -> None:
 
 def _coa_sheet(wb: Workbook) -> int:
     ws = wb.create_sheet(COA)
-    ws.sheet_properties.tabColor = SLATE
+    ws.sheet_properties.tabColor = TAB_NEUTRAL
     ws.sheet_view.showGridLines = False
     ws["A1"] = "Chart of accounts"
     ws["A1"].font = TITLE_FONT
@@ -457,7 +479,7 @@ def _coa_sheet(wb: Workbook) -> int:
 
 def _bank_sheet(wb: Workbook) -> str:
     ws = wb.create_sheet(BANK)
-    ws.sheet_properties.tabColor = "94A3B8"
+    ws.sheet_properties.tabColor = TAB_NEUTRAL
     ws.sheet_view.showGridLines = False
     ws["A1"] = "Bank transactions"
     ws["A1"].font = TITLE_FONT
@@ -472,7 +494,7 @@ def _bank_sheet(wb: Workbook) -> str:
     # One blank row so the table is valid before the first import.
     for c in range(1, len(TX_COLS) + 1):
         ws.cell(row=header_row + 1, column=c).fill = PAPER_FILL
-    _add_table(ws, T_TX, f"A{header_row}:H{header_row + 1}", style="TableStyleMedium2")
+    _add_table(ws, T_TX, f"A{header_row}:H{header_row + 1}", style="TableStyleLight1")
     ws.freeze_panes = f"A{header_row + 1}"
     _money(ws, f"D{header_row + 1}:E{header_row + 1}")
     for r in range(header_row + 1, header_row + 2):
@@ -540,7 +562,7 @@ def _coding_sheet(wb: Workbook) -> None:
             cell.number_format = DATE_FMT
         elif name == "Confidence":
             cell.number_format = "0.00"
-    _add_table(ws, T_CODING, f"A{header_row}:Q{header_row + 1}", style="TableStyleMedium2")
+    _add_table(ws, T_CODING, f"A{header_row}:Q{header_row + 1}", style="TableStyleLight1")
     code_col = CODING_COLS.index("Code") + 1
     code_letter = get_column_letter(code_col)
     for row in range(r, 5001):
@@ -565,18 +587,18 @@ def _coding_sheet(wb: Workbook) -> None:
     status_letter = get_column_letter(CODING_COLS.index("Status") + 1)
     status_range = f"{status_letter}{r}:{status_letter}5000"
     ws.conditional_formatting.add(status_range, CellIsRule(
-        operator="equal", formula=['"Uncoded"'], fill=PatternFill("solid", fgColor="FEE2E2"),
-        font=Font(color="991B1B", bold=True)))
+        operator="equal", formula=['"Uncoded"'], fill=PatternFill("solid", fgColor=BAD_FILL),
+        font=Font(color=BAD_TEXT, bold=True)))
     ws.conditional_formatting.add(status_range, CellIsRule(
-        operator="equal", formula=['"Review"'], fill=PatternFill("solid", fgColor="FEF3C7"),
-        font=Font(color="92400E", bold=True)))
+        operator="equal", formula=['"Review"'], fill=PatternFill("solid", fgColor=WARN_FILL),
+        font=Font(color=WARN_TEXT, bold=True)))
     ws.freeze_panes = f"E{header_row + 1}"
     ws.column_dimensions["D"].width = 14
 
 
 def _return_sheet(wb: Workbook) -> None:
     ws = wb.create_sheet(RETURN)
-    ws.sheet_properties.tabColor = "B91C1C"
+    ws.sheet_properties.tabColor = INK
     ws.sheet_view.showGridLines = False
     ws.column_dimensions["A"].width = 8
     ws.column_dimensions["B"].width = 52
@@ -586,7 +608,7 @@ def _return_sheet(wb: Workbook) -> None:
     ws["A1"] = "GST101"
     ws["A1"].font = TITLE_FONT
     ws["A2"] = "=Cfg_ClientName"
-    ws["A2"].font = Font(name="Calibri", size=12, color=SLATE)
+    ws["A2"].font = Font(name="Segoe UI", size=12, color=SLATE)
     ws["A3"] = '="GST "&Cfg_GSTNumber&"  |  "&TEXT(Cfg_PeriodStart,"dd mmm yyyy")&" to "&TEXT(Cfg_PeriodEnd,"dd mmm yyyy")'
     ws["A3"].font = SUB_FONT
 
@@ -624,12 +646,12 @@ def _return_sheet(wb: Workbook) -> None:
             for c in (1, 2, 3):
                 ws.cell(row=r, column=c).fill = TOTAL_FILL
         if box == 15:
-            ws.cell(row=r, column=3).font = Font(name="Calibri", size=12, bold=True, color=ACCENT)
+            ws.cell(row=r, column=3).font = Font(name="Segoe UI", size=12, bold=True, color=ACCENT)
         _defined_name(wb, f"Box{box}", f"'{RETURN}'!$C${r}")
         _defined_name(wb, f"{BOX_ALIAS}{box}", f"'{RETURN}'!$C${r}")
 
     note_row = header_row + len(rows) + 2
-    ws.cell(row=note_row, column=1, value="Supporting figures").font = Font(name="Calibri", size=11, bold=True, color=ACCENT)
+    ws.cell(row=note_row, column=1, value="Supporting figures").font = Font(name="Segoe UI", size=11, bold=True, color=ACCENT)
     support = (
         ("Income total", "=SUMIFS(tblCoding[Amount],tblCoding[Type],\"Income\")"),
         ("Expense total", "=SUMIFS(tblCoding[Amount],tblCoding[Type],\"Expense\")"),
@@ -654,7 +676,7 @@ def _return_sheet(wb: Workbook) -> None:
 
 def _workpaper_sheet(wb: Workbook) -> None:
     ws = wb.create_sheet(WORKPAPER)
-    ws.sheet_properties.tabColor = "0369A1"
+    ws.sheet_properties.tabColor = TAB_NEUTRAL
     ws.sheet_view.showGridLines = False
     ws.column_dimensions["A"].width = 4
     ws.column_dimensions["B"].width = 10
@@ -667,7 +689,7 @@ def _workpaper_sheet(wb: Workbook) -> None:
     ws["B2"] = "GST Workpaper"
     ws["B2"].font = TITLE_FONT
     ws["B3"] = "=Cfg_ClientName"
-    ws["B3"].font = Font(name="Calibri", size=12, color=SLATE)
+    ws["B3"].font = Font(name="Segoe UI", size=12, color=SLATE)
     ws["B4"] = '="Period "&TEXT(Cfg_PeriodStart,"dd mmm yyyy")&" to "&TEXT(Cfg_PeriodEnd,"dd mmm yyyy")&"  |  "&Cfg_BankName'
     ws["B4"].font = SUB_FONT
 
@@ -684,7 +706,7 @@ def _workpaper_sheet(wb: Workbook) -> None:
 
 def _checks_sheet(wb: Workbook) -> str:
     ws = wb.create_sheet(CHECKS)
-    ws.sheet_properties.tabColor = "CA8A04"
+    ws.sheet_properties.tabColor = TAB_NEUTRAL
     ws.sheet_view.showGridLines = False
     ws["A1"] = "Checks"
     ws["A1"].font = TITLE_FONT
@@ -744,27 +766,27 @@ def _checks_sheet(wb: Workbook) -> str:
         ws.cell(row=r, column=4, value=proof).font = NOTE_FONT
         ws.cell(row=r, column=4).alignment = Alignment(wrap_text=True, vertical="center")
     last = header_row + len(checks)
-    _add_table(ws, "tblChecks", f"A{header_row}:D{last}", style="TableStyleMedium2")
+    _add_table(ws, "tblChecks", f"A{header_row}:D{last}", style="TableStyleLight1")
     first = header_row + 1
     result_range = f"B{first}:B{last}"
     ws.conditional_formatting.add(result_range, CellIsRule(
-        operator="equal", formula=['"PASS"'], fill=PatternFill("solid", fgColor="DCFCE7"),
-        font=Font(color="166534", bold=True)))
+        operator="equal", formula=['"PASS"'], fill=PatternFill("solid", fgColor=GOOD_FILL),
+        font=Font(color=GOOD_TEXT, bold=True)))
     # A failing warning is amber; a failing blocking check is red.
     ws.conditional_formatting.add(result_range, FormulaRule(
         formula=[f'AND(B{first}="FAIL",C{first}="Warning")'],
-        fill=PatternFill("solid", fgColor="FEF3C7"), font=Font(color="92400E", bold=True),
+        fill=PatternFill("solid", fgColor=WARN_FILL), font=Font(color=WARN_TEXT, bold=True),
         stopIfTrue=True))
     ws.conditional_formatting.add(result_range, CellIsRule(
-        operator="equal", formula=['"FAIL"'], fill=PatternFill("solid", fgColor="FEE2E2"),
-        font=Font(color="991B1B", bold=True)))
+        operator="equal", formula=['"FAIL"'], fill=PatternFill("solid", fgColor=BAD_FILL),
+        font=Font(color=BAD_TEXT, bold=True)))
     ws.freeze_panes = f"A{header_row + 1}"
     return f"A{header_row}:D{last}"
 
 
 def _memory_sheet(wb: Workbook) -> None:
     ws = wb.create_sheet(MEMORY)
-    ws.sheet_properties.tabColor = "7C3AED"
+    ws.sheet_properties.tabColor = TAB_NEUTRAL
     ws.sheet_view.showGridLines = False
     ws["A1"] = "Learned codes"
     ws["A1"].font = TITLE_FONT
@@ -785,7 +807,7 @@ def _memory_sheet(wb: Workbook) -> None:
     for c in range(1, len(MEMORY_COLS) + 1):
         ws.cell(row=header_row + 1, column=c).fill = PAPER_FILL
     ws.cell(row=header_row + 1, column=2).number_format = MONEY
-    _add_table(ws, T_MEMORY, f"A{header_row}:I{header_row + 1}", style="TableStyleLight9")
+    _add_table(ws, T_MEMORY, f"A{header_row}:I{header_row + 1}", style="TableStyleLight1")
     code_col = MEMORY_COLS.index("Code") + 1
     for row in range(header_row + 1, header_row + 5001):
         ws.cell(row=row, column=code_col).number_format = "@"
@@ -794,7 +816,7 @@ def _memory_sheet(wb: Workbook) -> None:
 
 def _history_sheet(wb: Workbook) -> None:
     ws = wb.create_sheet(HISTORY)
-    ws.sheet_properties.tabColor = "B45309"
+    ws.sheet_properties.tabColor = TAB_NEUTRAL
     ws.sheet_view.showGridLines = False
     ws["A1"] = "History"
     ws["A1"].font = TITLE_FONT
@@ -814,7 +836,7 @@ def _history_sheet(wb: Workbook) -> None:
     })
     for c in range(1, len(HISTORY_COLS) + 1):
         ws.cell(row=header_row + 1, column=c).fill = PAPER_FILL
-    _add_table(ws, T_HISTORY, f"A{header_row}:I{header_row + 1}", style="TableStyleLight9")
+    _add_table(ws, T_HISTORY, f"A{header_row}:I{header_row + 1}", style="TableStyleLight1")
     history_code_col = HISTORY_COLS.index("Code") + 1
     for row in range(header_row + 1, header_row + 5001):
         ws.cell(row=row, column=history_code_col).number_format = "@"
@@ -834,7 +856,7 @@ def _history_sheet(wb: Workbook) -> None:
     for c in range(map_start, map_start + len(HEADERMAP_COLS)):
         ws.cell(row=header_row + 1, column=c).fill = PAPER_FILL
     map_end = get_column_letter(map_start + len(HEADERMAP_COLS) - 1)
-    _add_table(ws, T_HEADERMAP, f"K{header_row}:{map_end}{header_row + 1}", style="TableStyleLight9")
+    _add_table(ws, T_HEADERMAP, f"K{header_row}:{map_end}{header_row + 1}", style="TableStyleLight1")
     ws.freeze_panes = f"A{header_row + 1}"
 
     # A list validation cannot mix a table reference with the literal IGNORE,
@@ -925,13 +947,13 @@ def _refresh_header_map_codes(wb: Workbook) -> None:
 
 def _log_sheet(wb: Workbook, name: str, title: str, columns: tuple, widths: dict) -> None:
     ws = wb.create_sheet(name)
-    ws.sheet_properties.tabColor = "94A3B8"
+    ws.sheet_properties.tabColor = TAB_NEUTRAL
     ws.sheet_view.showGridLines = False
     ws["A1"] = title
-    ws["A1"].font = Font(name="Calibri", size=14, bold=True, color=INK)
+    ws["A1"].font = Font(name="Segoe UI", size=14, bold=True, color=INK)
     _header_row(ws, 3, columns, width=widths)
     ws.freeze_panes = "A4"
-    _add_table(ws, "tbl" + name, f"A3:{get_column_letter(len(columns))}4", style="TableStyleLight9")
+    _add_table(ws, "tbl" + name, f"A3:{get_column_letter(len(columns))}4", style="TableStyleLight1")
 
 
 def _guide_sheet(wb: Workbook) -> None:
@@ -973,7 +995,7 @@ def _guide_sheet(wb: Workbook) -> None:
     row = 4
     for title, body in sections:
         cell = ws.cell(row=row, column=2, value=title)
-        cell.font = Font(name="Calibri", size=11, bold=True, color=ACCENT)
+        cell.font = Font(name="Segoe UI", size=11, bold=True, color=ACCENT)
         row += 1
         text = ws.cell(row=row, column=2, value=body)
         text.font = BODY_FONT

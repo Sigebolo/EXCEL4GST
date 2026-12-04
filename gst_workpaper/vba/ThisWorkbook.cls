@@ -42,6 +42,14 @@ Private Sub Workbook_SheetChange(ByVal Sh As Object, ByVal Target As Range)
         HistorySheetChange Target
         Exit Sub
     End If
+    If Sh.Name = SHEET_SETUP Then
+        ' A new button colour shows at once, on Home and History.
+        If Not Application.Intersect(Target, ThisWorkbook.Names("Cfg_ButtonColour").RefersToRange) Is Nothing Then
+            EnsureButtons
+            EnsureButtons SHEET_HISTORY
+        End If
+        Exit Sub
+    End If
     If Sh.Name <> SHEET_CODING Then Exit Sub
 
     Set coding = Tbl(T_CODING)

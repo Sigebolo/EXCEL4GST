@@ -44,6 +44,15 @@ Private inMappingApply As Boolean
 ' Headings answered on the mapping list since the last scan. Each answer is
 ' applied at once and leaves the list, so the list itself cannot be counted.
 Private answeredThisRun As Long
+' A real workpaper has sheets of 10,000 rows. Rows found by a scan are held
+' here and written to tblHistory in one block, instead of one ListRows.Add
+' (and three COM writes) per row.
+Private pendingRows As Collection
+Private buffering As Boolean
+' NormHeading -> chart code, and the set of chart codes, built once per run
+' instead of walking tblCOA for every History row.
+Private chartByHeading As Object
+Private chartCodes As Object
 Private headerText As Object      ' NormHeading -> heading as written
 Private mapSetBy As Object
 Private mapSetAt As Object
@@ -462,6 +471,7 @@ Private Sub RunScan(ByVal folder As String)
     Set overrides = LayoutOverrides()
     BusyBegin
     LoadHeaderMap True
+    ResetChartIndex
     answeredThisRun = 0
     ClearTable RequireTbl(T_HEADERMAP)
     ClearTable RequireTbl(T_HISTORY)
@@ -469,10 +479,17 @@ Private Sub RunScan(ByVal folder As String)
     filesRead = 0
     sheetsRead = 0
 
+    Set pendingRows = New Collection
+    buffering = True
     For i = 1 To paths.Count
         Say "Reading " & FileNameOf(CStr(paths(i))) & " (" & i & " of " & paths.Count & ")"
         ScanFile CStr(paths(i)), overrides
     Next i
+    buffering = False
+    Trace "flush " & pendingRows.Count & " row(s)"
+    Say "Writing " & pendingRows.Count & " row(s) to the History sheet..."
+    FlushHistoryRows
+    Trace "flushed; building the mapping list"
 
     ' Built while events are still off: each row written to the mapping list
     ' would otherwise raise Workbook_SheetChange and rebuild the list mid-loop.
@@ -498,9 +515,13 @@ Private Sub RunScan(ByVal folder As String)
     Exit Sub
 
 Fail:
+    Dim scanFailText As String
+    scanFailText = Err.Description
+    buffering = False
+    Set pendingRows = Nothing
     inMappingApply = False
     RestoreApp
-    ReportError "Eat old workpapers", Err.Description
+    ReportError "Eat old workpapers", scanFailText
 End Sub
 
 Private Function PickSources() As String
@@ -574,6 +595,7 @@ Private Sub ScanFile(ByVal path As String, ByVal overrides As Object)
     Dim label As String
     Dim opened As Boolean
     Dim message As String
+    Dim previousSecurity As Long
 
     label = FileNameOf(path)
 
@@ -586,12 +608,22 @@ Private Sub ScanFile(ByVal path As String, ByVal overrides As Object)
     End If
 
     On Error GoTo Failed
-    Set wb = Workbooks.Open(Filename:=path, UpdateLinks:=0, ReadOnly:=True, AddToMru:=False)
+    ' An old workpaper is usually an .xlsm with its own Workbook_Open and
+    ' sheet events. Reading it must never run them: they can show a hidden
+    ' dialog or loop, and the scan would wait for ever.
+    previousSecurity = Application.AutomationSecurity
+    Application.AutomationSecurity = 3  ' msoAutomationSecurityForceDisable
+    Trace "open " & label
+    Set wb = Workbooks.Open(Filename:=path, UpdateLinks:=0, ReadOnly:=True, AddToMru:=False, _
+                            Notify:=False, Password:="")
+    Application.AutomationSecurity = previousSecurity
     opened = True
     filesRead = filesRead + 1
 
     For Each ws In wb.Worksheets
+        Trace "sheet " & label & " / " & ws.Name
         ScanSheet ws, label, overrides
+        Trace "done  " & label & " / " & ws.Name & " (" & PendingCount() & " rows buffered)"
     Next ws
 
     wb.Close SaveChanges:=False
@@ -601,6 +633,8 @@ Private Sub ScanFile(ByVal path As String, ByVal overrides As Object)
 Failed:
     message = Err.Description
     On Error Resume Next
+    Application.AutomationSecurity = previousSecurity
+    Trace "failed " & label & ": " & message
     If opened Then wb.Close SaveChanges:=False
     WriteHistoryRow label, "", 0, "Skip", "", "", "", "Skipped", "could not read: " & message
     Err.Clear
@@ -646,7 +680,9 @@ Private Sub ScanSheet(ByVal ws As Worksheet, ByVal fileLabel As String, ByVal ov
         Exit Sub
     End If
 
+    Trace "  rows " & lastRow & " cols " & lastCol & ": detecting layout"
     layoutText = DetectLayout(ws, 1, lastRow, lastCol, headerRow)
+    Trace "  layout " & layoutText & ", header row " & headerRow
     If headerRow = 0 Then
         WriteHistoryRow fileLabel, ws.Name, 0, "Skip", "", "", "", "Skipped", "no workpaper table found"
         Exit Sub
@@ -694,10 +730,10 @@ Private Function DetectLayout(ByVal ws As Worksheet, ByVal firstRow As Long, ByV
         payeeCol = 0
         For c = 1 To lastCol
             If codeCol = 0 Then
-                If IsCodeHeading(CStr(ws.Cells(r, c).Value & "")) Then codeCol = c
+                If IsCodeHeading(SafeText(ws.Cells(r, c).Value)) Then codeCol = c
             End If
             If payeeCol = 0 Then
-                If IsPayeeHeading(CStr(ws.Cells(r, c).Value & "")) Then payeeCol = c
+                If IsPayeeHeading(SafeText(ws.Cells(r, c).Value)) Then payeeCol = c
             End If
         Next c
 
@@ -749,6 +785,7 @@ Private Sub ReadVertical(ByVal ws As Worksheet, ByVal fileLabel As String, ByVal
     Dim blockRow As Long
     Dim payee As String
     Dim codeValue As String
+    Dim blankRows As Long
 
     FindColumn ws, headerRow, lastCol, "code", codeCol
     FindColumn ws, headerRow, lastCol, "payee", payeeCol
@@ -766,7 +803,7 @@ Private Sub ReadVertical(ByVal ws As Worksheet, ByVal fileLabel As String, ByVal
         payee = BlockText(block, blockRow, payeeCol)
 
         If Len(payee) = 0 Then
-            SkipRow fileLabel, ws.Name, r, "Vertical", "payee is blank"
+            blankRows = blankRows + 1
         ElseIf IsTotalRow(block, blockRow, lastCol) Then
             SkipRow fileLabel, ws.Name, r, "Vertical", "total row"
         Else
@@ -778,7 +815,20 @@ Private Sub ReadVertical(ByVal ws As Worksheet, ByVal fileLabel As String, ByVal
             End If
         End If
     Next r
+    NoteBlankRows fileLabel, ws.Name, headerRow, "Vertical", blankRows
 End Sub
+
+' Formula-filled sheets carry thousands of rows with no payee. They are
+' counted, not listed: one History row says how many (R3.5).
+Private Sub NoteBlankRows(ByVal fileLabel As String, ByVal sheetName As String, ByVal headerRow As Long, _
+                          ByVal layoutText As String, ByVal count As Long)
+    If count = 0 Then Exit Sub
+    SkipRow fileLabel, sheetName, headerRow, layoutText, BlankPayeeReason(count)
+End Sub
+
+Private Function BlankPayeeReason(ByVal count As Long) As String
+    BlankPayeeReason = count & " row(s) with a blank payee"
+End Function
 
 Private Sub ReadHorizontal(ByVal ws As Worksheet, ByVal fileLabel As String, ByVal headerRow As Long, _
                            ByVal lastRow As Long, ByVal lastCol As Long)
@@ -792,6 +842,7 @@ Private Sub ReadHorizontal(ByVal ws As Worksheet, ByVal fileLabel As String, ByV
     Dim chosen As String
     Dim numericCount As Long
     Dim textCount As Long
+    Dim blankRows As Long
 
     FindColumn ws, headerRow, lastCol, "payee", payeeCol
     If payeeCol = 0 Then
@@ -803,7 +854,7 @@ Private Sub ReadHorizontal(ByVal ws As Worksheet, ByVal fileLabel As String, ByV
     ' Read the heading row once: every data row tests the same words.
     ReDim headings(1 To lastCol)
     For c = 1 To lastCol
-        headings(c) = Trim$(CStr(ws.Cells(headerRow, c).Value & ""))
+        headings(c) = SafeText(ws.Cells(headerRow, c).Value)
     Next c
 
     block = ReadBlock(ws, headerRow + 1, lastRow, lastCol)
@@ -813,7 +864,7 @@ Private Sub ReadHorizontal(ByVal ws As Worksheet, ByVal fileLabel As String, ByV
         payee = BlockText(block, blockRow, payeeCol)
 
         If Len(payee) = 0 Then
-            SkipRow fileLabel, ws.Name, r, "Horizontal", "payee is blank"
+            blankRows = blankRows + 1
         ElseIf IsTotalRow(block, blockRow, lastCol) Then
             SkipRow fileLabel, ws.Name, r, "Horizontal", "total row"
         Else
@@ -848,6 +899,7 @@ Private Sub ReadHorizontal(ByVal ws As Worksheet, ByVal fileLabel As String, ByV
             End If
         End If
     Next r
+    NoteBlankRows fileLabel, ws.Name, headerRow, "Horizontal", blankRows
 End Sub
 
 ' --- Heading resolution --------------------------------------------------
@@ -898,24 +950,14 @@ End Function
 ' the accountant saved in the header map.
 Public Function ResolveHeading(ByVal heading As String) As String
     Dim norm As String
-    Dim coa As ListObject
-    Dim i As Long
 
     norm = NormHeading(heading)
     If Len(norm) = 0 Then Exit Function
 
-    Set coa = Tbl(T_COA)
-    If Not coa Is Nothing Then
-        For i = 1 To DataRows(coa)
-            If NormHeading(CellText(coa, i, "Code")) = norm Then
-                ResolveHeading = CellText(coa, i, "Code")
-                Exit Function
-            End If
-            If NormHeading(CellText(coa, i, "Account")) = norm Then
-                ResolveHeading = CellText(coa, i, "Code")
-                Exit Function
-            End If
-        Next i
+    EnsureChartIndex
+    If chartByHeading.Exists(norm) Then
+        ResolveHeading = CStr(chartByHeading(norm))
+        Exit Function
     End If
 
     If headerMap Is Nothing Then Exit Function
@@ -924,19 +966,42 @@ Public Function ResolveHeading(ByVal heading As String) As String
 End Function
 
 Private Function ChartHasCode(ByVal code As String) As Boolean
+    EnsureChartIndex
+    ChartHasCode = chartCodes.Exists(Trim$(code))
+End Function
+
+Private Sub ResetChartIndex()
+    Set chartByHeading = Nothing
+    Set chartCodes = Nothing
+End Sub
+
+' One pass over tblCOA. A heading matches a chart code or an account name,
+' and the first chart row wins, exactly as the row-by-row walk did.
+Private Sub EnsureChartIndex()
     Dim coa As ListObject
     Dim i As Long
+    Dim code As String
+    Dim normCode As String
+    Dim normAccount As String
+
+    If Not chartByHeading Is Nothing Then Exit Sub
+    Set chartByHeading = CreateObject("Scripting.Dictionary")
+    Set chartCodes = CreateObject("Scripting.Dictionary")
+    chartCodes.CompareMode = 1 ' TextCompare
 
     Set coa = Tbl(T_COA)
-    If coa Is Nothing Then Exit Function
-
+    If coa Is Nothing Then Exit Sub
     For i = 1 To DataRows(coa)
-        If StrComp(CellText(coa, i, "Code"), code, vbTextCompare) = 0 Then
-            ChartHasCode = True
-            Exit Function
+        code = CellText(coa, i, "Code")
+        If Len(code) > 0 Then
+            If Not chartCodes.Exists(code) Then chartCodes(code) = True
+            normCode = NormHeading(code)
+            normAccount = NormHeading(CellText(coa, i, "Account"))
+            If Len(normCode) > 0 And Not chartByHeading.Exists(normCode) Then chartByHeading(normCode) = code
+            If Len(normAccount) > 0 And Not chartByHeading.Exists(normAccount) Then chartByHeading(normAccount) = code
         End If
     Next i
-End Function
+End Sub
 
 ' --- Header map file -----------------------------------------------------
 
@@ -1118,6 +1183,10 @@ Private Sub BuildMappingList()
     Dim written As Object
     Dim order As Collection
     Dim lr As ListRow
+    Dim n As Long
+    Dim statuses As Variant
+    Dim headings As Variant
+    Dim payees As Variant
 
     Set history = RequireTbl(T_HISTORY)
     Set mapTable = RequireTbl(T_HEADERMAP)
@@ -1130,9 +1199,16 @@ Private Sub BuildMappingList()
     Set written = CreateObject("Scripting.Dictionary")
     Set order = New Collection
 
-    For i = 1 To DataRows(history)
-        If CellText(history, i, "Status") = "Needs mapping" Then
-            heading = CellText(history, i, "Heading")
+    n = DataRows(history)
+    If n > 0 Then
+        statuses = ColumnValues(history, RequireCol(history, "Status"))
+        headings = ColumnValues(history, RequireCol(history, "Heading"))
+        payees = ColumnValues(history, RequireCol(history, "Payee"))
+    End If
+
+    For i = 1 To n
+        If SafeText(statuses(i, 1)) = "Needs mapping" Then
+            heading = SafeText(headings(i, 1))
             norm = NormHeading(heading)
             If Len(norm) > 0 Then
                 If Not counts.Exists(norm) Then
@@ -1144,7 +1220,7 @@ Private Sub BuildMappingList()
                 End If
                 counts(norm) = counts(norm) + 1
 
-                payee = CellText(history, i, "Payee")
+                payee = SafeText(payees(i, 1))
                 If CLng(sampleCount(norm)) < 3 And Len(payee) > 0 Then
                     If InStr(1, CStr(samples(norm)), payee, vbTextCompare) = 0 Then
                         If Len(CStr(samples(norm))) > 0 Then samples(norm) = CStr(samples(norm)) & "; "
@@ -1211,6 +1287,7 @@ Private Function ApplyMappingList() As Long
 
     Set mapTable = RequireTbl(T_HEADERMAP)
     If headerMap Is Nothing Then LoadHeaderMap
+    ResetChartIndex
 
     For i = 1 To DataRows(mapTable)
         heading = CellText(mapTable, i, "Heading")
@@ -1227,6 +1304,7 @@ Private Function ApplyMappingList() As Long
             ElseIf UCase$(token) = CODE_NEW Then
                 code = AddAsNewAccount(heading, CellText(mapTable, i, "New Type"), _
                                        CellText(mapTable, i, "New GST"))
+                ResetChartIndex
                 If Len(code) > 0 Then statusText = "New account"
             ElseIf ChartHasCode(token) Then
                 code = token
@@ -1321,36 +1399,77 @@ End Function
 
 ' Re-resolve every row from the chart and the header map. Rows that were
 ' skipped or split keep their reason; only a heading's answer changes.
+' Every answer on the mapping list re-resolves the whole sheet, so this reads
+' the Heading and Status columns once and writes Code, Status and Reason back
+' as three blocks; a 20,000-row History stays a sub-second step.
 Private Sub ResolveHistory()
     Dim history As ListObject
+    Dim n As Long
     Dim i As Long
-    Dim heading As String
+    Dim headingCol As Long
+    Dim statusCol As Long
+    Dim codeCol As Long
+    Dim reasonCol As Long
+    Dim headings As Variant
+    Dim statuses As Variant
+    Dim codes As Variant
+    Dim reasons As Variant
     Dim resolved As String
 
     Set history = RequireTbl(T_HISTORY)
+    n = DataRows(history)
+    If n = 0 Then Exit Sub
 
-    For i = 1 To DataRows(history)
-        Select Case CellText(history, i, "Status")
+    headingCol = RequireCol(history, "Heading")
+    statusCol = RequireCol(history, "Status")
+    codeCol = RequireCol(history, "Code")
+    reasonCol = RequireCol(history, "Reason")
+
+    headings = ColumnValues(history, headingCol)
+    statuses = ColumnValues(history, statusCol)
+    codes = ColumnValues(history, codeCol)
+    reasons = ColumnValues(history, reasonCol)
+
+    For i = 1 To n
+        Select Case SafeText(statuses(i, 1))
             Case "Ready", "Needs mapping", "Ignored"
-                heading = CellText(history, i, "Heading")
-                resolved = ResolveHeading(heading)
-
+                resolved = ResolveHeading(SafeText(headings(i, 1)))
                 If resolved = CODE_IGNORE Then
-                    SetCodeText history, i, ""
-                    SetCell history, i, "Status", "Ignored"
-                    SetCell history, i, "Reason", "column ignored"
+                    codes(i, 1) = ""
+                    statuses(i, 1) = "Ignored"
+                    reasons(i, 1) = "column ignored"
                 ElseIf Len(resolved) > 0 Then
-                    SetCodeText history, i, resolved
-                    SetCell history, i, "Status", "Ready"
-                    SetCell history, i, "Reason", "mapped to " & resolved
+                    codes(i, 1) = resolved
+                    statuses(i, 1) = "Ready"
+                    reasons(i, 1) = "mapped to " & resolved
                 Else
-                    SetCodeText history, i, ""
-                    SetCell history, i, "Status", "Needs mapping"
-                    SetCell history, i, "Reason", "heading is not in the chart"
+                    codes(i, 1) = ""
+                    statuses(i, 1) = "Needs mapping"
+                    reasons(i, 1) = "heading is not in the chart"
                 End If
         End Select
     Next i
+
+    With history.DataBodyRange
+        .Columns(codeCol).NumberFormat = "@"
+        .Columns(codeCol).Value = codes
+        .Columns(statusCol).Value = statuses
+        .Columns(reasonCol).Value = reasons
+    End With
 End Sub
+
+' A table column as a 1-based (n, 1) array, even when the table has one row.
+Private Function ColumnValues(ByVal lo As ListObject, ByVal col As Long) As Variant
+    Dim v As Variant
+    Dim one(1 To 1, 1 To 1) As Variant
+    v = lo.DataBodyRange.Columns(col).Value
+    If IsArray(v) Then
+        ColumnValues = v
+    Else
+        one(1, 1) = v
+        ColumnValues = one
+    End If
+End Function
 
 ' --- Add as new account (workpaper-v2 V4.1, V4.2) -----------------------
 ' The client's old headings are the client's chart: append the account below
@@ -1464,6 +1583,12 @@ Private Sub WriteHistoryRow(ByVal fileLabel As String, ByVal sheetName As String
                             ByVal layoutText As String, ByVal payee As String, ByVal heading As String, _
                             ByVal code As String, ByVal statusText As String, ByVal reason As String)
     Dim lr As ListRow
+
+    If buffering Then
+        pendingRows.Add Array(fileLabel, sheetName, rowNumber, layoutText, payee, heading, code, _
+                              statusText, reason)
+        Exit Sub
+    End If
 
     Set lr = HistoryTable().ListRows.Add
     lr.Range.Value = Array(fileLabel, sheetName, rowNumber, layoutText, payee, heading, code, _
@@ -1613,7 +1738,7 @@ Private Function IsBookkeepingHeading(ByVal text As String) As Boolean
                                       "BANK|BALANCE|GST|NET|GROSS|MONTH|NOTES|COMMENT|TYPE|TRANTYPE|")
 End Function
 
-Private Function IsTotalRow(ByVal block As Variant, ByVal blockRow As Long, ByVal lastCol As Long) As Boolean
+Private Function IsTotalRow(ByRef block As Variant, ByVal blockRow As Long, ByVal lastCol As Long) As Boolean
     Dim c As Long
     Dim last As Long
 
@@ -1642,7 +1767,7 @@ Private Sub FindColumn(ByVal ws As Worksheet, ByVal headerRow As Long, ByVal las
     Dim text As String
 
     For c = 1 To lastCol
-        text = CStr(ws.Cells(headerRow, c).Value & "")
+        text = SafeText(ws.Cells(headerRow, c).Value)
         Select Case kind
             Case "code"
                 If IsCodeHeading(text) Then
@@ -1674,13 +1799,13 @@ Private Function ReadBlock(ByVal ws As Worksheet, ByVal firstRow As Long, ByVal 
     End If
 End Function
 
-Private Function BlockText(ByVal block As Variant, ByVal rowIndex As Long, ByVal colIndex As Long) As String
+Private Function BlockText(ByRef block As Variant, ByVal rowIndex As Long, ByVal colIndex As Long) As String
     On Error Resume Next
     BlockText = Trim$(CStr(block(rowIndex, colIndex) & ""))
     On Error GoTo 0
 End Function
 
-Private Function BlockValue(ByVal block As Variant, ByVal rowIndex As Long, ByVal colIndex As Long) As Variant
+Private Function BlockValue(ByRef block As Variant, ByVal rowIndex As Long, ByVal colIndex As Long) As Variant
     On Error Resume Next
     BlockValue = block(rowIndex, colIndex)
     On Error GoTo 0
@@ -1772,11 +1897,70 @@ End Sub
 
 ' One RequireTbl per run, not per row: a 10k-row file would otherwise walk
 ' every worksheet looking for the table on every write.
-Private Function HistoryTable() As ListObject
-    Static cached As ListObject
-    If cached Is Nothing Then Set cached = RequireTbl(T_HISTORY)
-    Set HistoryTable = cached
+Private Function PendingCount() As Long
+    If Not pendingRows Is Nothing Then PendingCount = pendingRows.Count
 End Function
+
+' Opt-in heartbeat for diagnosing a scan: create %TEMP%\gstw_trace.on and each
+' file and sheet appends one line to %TEMP%\gstw_trace.log. Off by default; it
+' never writes client data beyond file and sheet names.
+Private Sub Trace(ByVal text As String)
+    Dim path As String
+    Dim f As Integer
+    On Error Resume Next
+    If Len(Dir$(Environ$("TEMP") & "\gstw_trace.on")) = 0 Then Exit Sub
+    path = Environ$("TEMP") & "\gstw_trace.log"
+    f = FreeFile
+    Open path For Append As #f
+    Print #f, Format$(Now, "hh:nn:ss") & "  " & text
+    Close #f
+    On Error GoTo 0
+End Sub
+
+Private Function HistoryTable() As ListObject
+    Set HistoryTable = RequireTbl(T_HISTORY)
+End Function
+
+' Write every buffered scan row in one block. ClearTable leaves one blank
+' placeholder row, which the first buffered row fills.
+Private Sub FlushHistoryRows()
+    Dim lo As ListObject
+    Dim n As Long
+    Dim existing As Long
+    Dim cols As Long
+    Dim arr() As Variant
+    Dim i As Long
+    Dim c As Long
+    Dim item As Variant
+    Dim target As Range
+
+    If pendingRows Is Nothing Then Exit Sub
+    n = pendingRows.Count
+    If n = 0 Then
+        Set pendingRows = Nothing
+        Exit Sub
+    End If
+
+    Set lo = RequireTbl(T_HISTORY)
+    cols = lo.ListColumns.Count
+    existing = AppendableRows(lo, "File")
+
+    ReDim arr(1 To n, 1 To cols)
+    i = 0
+    For Each item In pendingRows
+        i = i + 1
+        For c = 0 To UBound(item)
+            If c + 1 <= cols Then arr(i, c + 1) = item(c)
+        Next c
+    Next item
+
+    lo.Resize lo.Range.Resize(lo.HeaderRowRange.Rows.Count + existing + n, lo.Range.Columns.Count)
+    Set target = lo.DataBodyRange.Rows(existing + 1).Resize(n, cols)
+    ' Codes are identifiers: "0100" must stay "0100".
+    target.Columns(RequireCol(lo, "Code")).NumberFormat = "@"
+    target.Value = arr
+    Set pendingRows = Nothing
+End Sub
 
 Private Sub BusyBegin()
     Application.ScreenUpdating = False

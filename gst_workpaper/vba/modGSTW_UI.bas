@@ -19,6 +19,8 @@ Public Sub EnsureButtons(Optional ByVal sheetName As String = "")
     Dim buttonHeight As Double
     Dim rowsWithButtons As Variant
     Dim target As String
+    Dim textColour As Long
+    Dim isTool As Boolean
 
     If Len(sheetName) = 0 Then target = SHEET_HOME Else target = sheetName
     Select Case target
@@ -59,14 +61,25 @@ Public Sub EnsureButtons(Optional ByVal sheetName As String = "")
 
         Set shp = ws.Shapes.AddShape(SHAPE_ROUNDED, topCell.Left, topCell.Top - 1, buttonWidth, buttonHeight)
         shp.Name = SHAPE_PREFIX & Format$(i + 1, "00")
-        shp.Fill.ForeColor.RGB = RGB(15, 118, 110)
+        ' Primary steps: the colour chosen on Setup. Tools: white, grey outline.
+        shp.Fill.ForeColor.RGB = ButtonColour()
+        textColour = RGB(255, 255, 255)
+        isTool = False
         Select Case CStr(spec(i)(0))
             Case "Run steps 2-4", "Mark selected rows as reviewed", _
                  "Learn from this workpaper", "Clear the API key from this workbook", _
                  "Recalculate"
-                shp.Fill.ForeColor.RGB = RGB(71, 85, 105)
+                shp.Fill.ForeColor.RGB = RGB(255, 255, 255)
+                textColour = RGB(51, 65, 85)
+                isTool = True
         End Select
-        shp.Line.Visible = SHAPE_NO_FILL_LINE
+        If isTool Then
+            shp.Line.Visible = -1  ' msoTrue
+            shp.Line.ForeColor.RGB = RGB(203, 213, 225)
+            shp.Line.Weight = 0.75
+        Else
+            shp.Line.Visible = SHAPE_NO_FILL_LINE
+        End If
         shp.Shadow.Visible = SHAPE_NO_FILL_LINE
         shp.OnAction = CStr(spec(i)(1))
 
@@ -76,14 +89,46 @@ Public Sub EnsureButtons(Optional ByVal sheetName As String = "")
             .MarginRight = 8
             With .TextRange
                 .Text = CStr(spec(i)(0))
-                .Font.Size = 11
+                .Font.Size = 10
                 .Font.Bold = -1  ' msoTrue
-                .Font.Fill.ForeColor.RGB = RGB(255, 255, 255)
+                .Font.Fill.ForeColor.RGB = textColour
+                .Font.Name = "Segoe UI"
                 .ParagraphFormat.Alignment = 2 ' msoAlignCenter
             End With
         End With
     Next i
 End Sub
+
+' The step-button colour is the accountant's choice (Setup > Button colour):
+' a named shade from the dropdown or any #RRGGBB. Anything unreadable falls
+' back to Slate, so a typo can never leave the buttons invisible.
+Public Function ButtonColour() As Long
+    Dim choice As String
+    Dim hexText As String
+
+    ButtonColour = RGB(51, 65, 85) ' Slate
+    On Error Resume Next
+    choice = Trim$(CfgText("Cfg_ButtonColour"))
+    On Error GoTo 0
+
+    Select Case LCase$(choice)
+        Case "", "slate": ButtonColour = RGB(51, 65, 85)
+        Case "graphite": ButtonColour = RGB(38, 38, 38)
+        Case "navy": ButtonColour = RGB(30, 58, 95)
+        Case "steel": ButtonColour = RGB(71, 98, 130)
+        Case "teal": ButtonColour = RGB(17, 94, 89)
+        Case "forest": ButtonColour = RGB(39, 82, 60)
+        Case "plum": ButtonColour = RGB(88, 54, 87)
+        Case "copper": ButtonColour = RGB(154, 82, 46)
+        Case Else
+            hexText = Replace(choice, "#", "")
+            If Len(hexText) = 6 And hexText Like "[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]" Then
+                ButtonColour = RGB(CLng("&H" & Mid$(hexText, 1, 2)), _
+                                   CLng("&H" & Mid$(hexText, 3, 2)), _
+                                   CLng("&H" & Mid$(hexText, 5, 2)))
+            End If
+    End Select
+End Function
 
 ' Rows of (caption, macro) kept in one place so the buttons and the Guide
 ' cannot drift apart. Home and History each get their own set.

@@ -969,7 +969,8 @@ def test_memory_and_history_code_writes_go_through_setcodetext():
     assert 'SetCell lo, idx, "Code", code' not in core
 
     resolve = _vba_proc(history, "Private Sub ResolveHistory(", "\nEnd Sub")
-    assert "SetCodeText history, i, resolved" in resolve
+    # Block write: the Code column is made text before the codes land in it.
+    assert resolve.index('.Columns(codeCol).NumberFormat = "@"') < resolve.index(".Columns(codeCol).Value = codes")
     assert 'SetCell history, i, "Code"' not in resolve
 
     write = _vba_proc(history, "Private Sub WriteHistoryRow(", "\nEnd Sub")
