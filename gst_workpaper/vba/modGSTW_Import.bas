@@ -42,6 +42,10 @@ Public Function ImportBankFile(ByVal filePath As String) As String
     Dim balances() As Double
     Dim fingerprints() As String
 
+    Dim occurrences As Object
+    Dim base As String
+    Dim occurrence As Long
+
     Dim accepted As Long
     Dim duplicates As Long
     Dim skipped As Long
@@ -113,15 +117,24 @@ Public Function ImportBankFile(ByVal filePath As String) As String
 
     firstDataRow = IIf(hasHeader, headerRow + 1, 1)
 
-    ' Existing fingerprints: an import must never double-count a line.
+    ' Existing fingerprints: an import must never double-count a line. Rows
+    ' written before occurrence numbers existed have no "#n" suffix, so read
+    ' them as occurrence 1.
     Dim seen As Object
     Set seen = CreateObject("Scripting.Dictionary")
     Dim existing As Long
     For existing = 1 To DataRows(bankTbl)
         Dim fp As String
         fp = CellText(bankTbl, existing, "Fingerprint")
-        If Len(fp) > 0 Then seen(fp) = True
+        If Len(fp) > 0 Then
+            If InStr(fp, "#") = 0 Then fp = fp & "#1"
+            seen(fp) = True
+        End If
     Next existing
+
+    ' Identical real lines are told apart by how often the base fingerprint has
+    ' already appeared in this file: the first is "#1", the second "#2", ...
+    Set occurrences = CreateObject("Scripting.Dictionary")
     serial = NextTransactionSerial(bankTbl)
 
     total = UBound(lines) - firstDataRow + 1
@@ -154,7 +167,14 @@ Public Function ImportBankFile(ByVal filePath As String) As String
                     balance = ParseAmount(FieldAt(fields, colBalance))
 
                     Dim fingerprint As String
-                    fingerprint = FingerprintOf(parsedDate, memo, amount, balance)
+                    base = FingerprintOf(parsedDate, memo, amount, balance)
+                    If occurrences.Exists(base) Then
+                        occurrence = occurrences(base) + 1
+                    Else
+                        occurrence = 1
+                    End If
+                    occurrences(base) = occurrence
+                    fingerprint = base & "#" & CStr(occurrence)
 
                     If seen.Exists(fingerprint) Then
                         duplicates = duplicates + 1
