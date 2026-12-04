@@ -1270,16 +1270,26 @@ def _vba_logical_lines(source):
 def test_report_error_has_three_part_user_text():
     ui = (kit.VBA_DIR / "modGSTW_UI.bas").read_text(encoding="utf-8")
     report = _vba_proc(ui, "Public Sub ReportError(", "\nEnd Sub")
+    note = _vba_proc(ui, "Private Function DataNoteFor(", "\nEnd Function")
 
     # What happened / what it means / what to do next, in that order.
     assert "The workbook stopped at: " in report
-    assert "Nothing was posted and the bank data is unchanged." in report
+    assert "DataNoteFor(step)" in report
     assert "Fix the problem above, then run the step again." in report
     assert report.index("The workbook stopped at: ") < \
-        report.index("Nothing was posted")
-    assert report.index("Nothing was posted") < \
+        report.index("DataNoteFor(step)")
+    assert report.index("DataNoteFor(step)") < \
         report.index("Fix the problem above")
     assert report.count("vbCrLf & vbCrLf") >= 2
+
+    # The old blanket claim was false once Memory had been saved; the data
+    # state now depends on the step that failed.
+    assert "Nothing was posted and the bank data is unchanged." not in ui
+    assert 'InStr(1, step, "Finish", vbTextCompare) > 0' in note
+    assert "Memory may already hold newly learned rows" in note
+    assert "Some rows may have been written; check the Audit sheet." in note
+    assert note.index("Memory may already hold newly learned rows") < \
+        note.index("Some rows may have been written")
 
 
 def test_user_visible_vba_text_never_names_internal_helpers():
@@ -1341,6 +1351,33 @@ def test_mapping_error_stops_finish_instead_of_reporting_zero_remaining():
     # mapping leaves Memory untouched (0 new rows).
     for memory_step in ("EnsureMemoryLoaded", "LearnHistory(", "SaveMemory"):
         assert call < finish.index(memory_step), memory_step
+
+
+def test_mapping_failure_with_empty_description_still_reraises():
+    """Err.Raise with an empty description must not look like success: a
+    separate failure flag arms the re-raise and the message falls back to a
+    non-empty one, so Finish cannot go on as though every heading mapped."""
+    text = (kit.VBA_DIR / "modGSTW_History.bas").read_text(encoding="utf-8")
+    apply = _vba_proc(text, "Private Function ApplyMappingList()", "\nEnd Function")
+    fail = apply[apply.index("\nFail:"):]
+    done = apply[apply.index("\nDone:"):]
+    raise_line = 'Err.Raise vbObjectError + 7001, "ApplyMappingList", failMessage'
+
+    assert "Dim failed As Boolean" in apply
+
+    # Failure is recorded before Err.Clear, and never inferred from the text.
+    assert "failed = True" in fail
+    assert fail.index("failed = True") < fail.index("Err.Clear")
+    assert "Len(failMessage) > 0" not in apply
+    assert "If failed Then" in done
+    assert done.index("If failed Then") < done.index(raise_line)
+
+    # An empty description gets a guaranteed non-empty fallback before the
+    # error state is cleared, so the caller never sees an empty message.
+    assert "If Len(failMessage) = 0 Then" in fail
+    assert '"Mapping failed (error " & Err.Number' in fail
+    assert fail.index('"Mapping failed (error " & Err.Number') < \
+        fail.index("Err.Clear")
 
 
 def test_finish_and_scan_stop_on_old_template_with_accountant_words():

@@ -143,10 +143,22 @@ Public Sub ReportError(ByVal step As String, ByVal message As String, _
     AuditLog "ERROR " & step, logged
     MsgBox "The workbook stopped at: " & step & "." & vbCrLf & _
            shown & vbCrLf & vbCrLf & _
-           "Nothing was posted and the bank data is unchanged." & vbCrLf & vbCrLf & _
+           DataNoteFor(step) & vbCrLf & vbCrLf & _
            "Fix the problem above, then run the step again.", _
            vbExclamation, "GST workpaper"
 End Sub
+
+' What the failed step may have written must be told truthfully. Finish saves
+' Memory before its sheet updates, so it can leave learned rows behind; a
+' blanket "nothing changed" would be a lie after that point.
+Private Function DataNoteFor(ByVal step As String) As String
+    If InStr(1, step, "Finish", vbTextCompare) > 0 Then
+        DataNoteFor = "Memory may already hold newly learned rows and some " & _
+                      "History rows may have been written. Check the Audit sheet."
+    Else
+        DataNoteFor = "Some rows may have been written; check the Audit sheet."
+    End If
+End Function
 
 ' Keep internal routine names out of the popup. The audit log still gets the
 ' full text, so a reviewer can trace exactly which helper failed.

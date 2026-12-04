@@ -1144,6 +1144,7 @@ Private Function ApplyMappingList() As Long
     Dim changed As Boolean
     Dim prevEvents As Boolean
     Dim failMessage As String
+    Dim failed As Boolean
 
     If inMappingApply Then Exit Function
     inMappingApply = True
@@ -1203,13 +1204,19 @@ Fail:
     ' A mapping error must stop Finish, never look like "all mapped": keep
     ' the plain message, restore the world, then hand the error to the caller.
     ' The internal source stays on Err.Raise so the audit row can record it.
+    ' The flag, not Len(failMessage), decides failure: an error raised with an
+    ' empty description must still reach Finish instead of looking like 0 left.
+    failed = True
     failMessage = Err.Description
+    If Len(failMessage) = 0 Then
+        failMessage = "Mapping failed (error " & Err.Number & ")"
+    End If
     Err.Clear
 
 Done:
     Application.EnableEvents = prevEvents
     inMappingApply = False
-    If Len(failMessage) > 0 Then
+    If failed Then
         On Error GoTo 0
         Err.Raise vbObjectError + 7001, "ApplyMappingList", failMessage
     End If
