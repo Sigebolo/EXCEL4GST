@@ -51,6 +51,31 @@ versioned file that carries that knowledge to:
 - P1.7 A contract test SHALL prove an exported pack contains no value of `Cfg_LLMKey` and no
   string matching a token or key pattern.
 
+### P1b History rows: the bank's own words (optional array, v1.1)
+- P1b.1 WHEN an old workpaper sheet is a **bank-template layout**, Eat old workpapers SHALL keep
+  each row's original bank columns as found: the header cells exactly as written, in order, and
+  the row's cell values. A bank-template layout is the bank's own CSV columns with coding columns
+  added, recognised when the header row contains the columns of a known bank export. Examples:
+  - ANZ: Type, Details, Particulars, Code, Reference, Amount, Date
+  - ASB: Date, Unique Id, Tran Type, Cheque Number, Payee, Memo, Amount
+  - BNZ and Kiwibank exports, recognised the same way.
+- P1b.2 Export SHALL then add `history_rows`, one item per coded row:
+  `{row_id, source_file, sheet, date, amount, bank_header: [...], bank_values: [...], code}`.
+  `bank_values` are the cells as typed, with **no cleaning, trimming or re-spelling**. A consumer
+  re-parses them with the same bank parser it uses for a real statement upload, so its own match
+  key comes out identical. Changing one character here breaks that.
+- P1b.3 Only rows whose code a person stands behind are exported. These are coded cells in an old
+  workpaper, or Reviewed/Manual rows. Rows coded only by chart keyword or LLM are not exported.
+- P1b.4 Horizontal hand-typed sheets (payee text but no bank columns) produce `rules` only, never
+  `history_rows`. Their text is not the bank's, so a consumer cannot key it like a bank line.
+- P1b.5 A pack SHALL hold at most 20,000 history rows. Above that, Export splits the file by
+  financial year and names each file with the year.
+- P1b.6 Contract tests:
+  - `bank_values` round-trip byte-identically from the source sheet, including leading zeros, `*`
+    card masks and trailing spaces;
+  - no `history_rows` are produced from a horizontal sheet;
+  - the 20k split.
+
 ### P2 Email for review carries the pack
 - P2.1 "Email to accountant for review" (`../send-and-file/`) SHALL attach the pattern pack next
   to the key-free workpaper copy, unless `Cfg_SendPack = N`. The recipient is the client's own
