@@ -478,8 +478,10 @@ Private Sub ParseAssignments(ByVal json As String, ByRef ids() As String, ByRef 
 End Sub
 
 Private Function ConfidenceValue(ByVal value As Double) As Double
-    If value < 0 Then value = 0
-    If value > 1 Then value = 1
+    ' Some models answer 92 for 92%. Read 1 < v <= 100 as a percentage; any
+    ' other out-of-range value is not trusted and sends the row to Review.
+    If value > 1 And value <= 100 Then value = value / 100
+    If value < 0 Or value > 1 Then value = 0
     ConfidenceValue = value
 End Function
 

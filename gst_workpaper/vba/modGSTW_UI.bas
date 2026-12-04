@@ -100,7 +100,7 @@ Private Function Actions(ByVal ws As Worksheet) As Variant
         Array("0   Eat old workpapers", "GSTW_EatOldWorkpapers"), _
         Array("1   Import bank file", "GSTW_ImportBankFile"), _
         Array("2   Auto-code with rules", "GSTW_AutoCode"), _
-        Array("3   Code the rest with the LLM", "GSTW_LLMCode"), _
+        Array("3   Code the rest with the AI", "GSTW_LLMCode"), _
         Array("4   Build workpaper and checks", "GSTW_BuildWorkpaper"), _
         Array("Run steps 2-4", "GSTW_RunAll"), _
         Array("Mark selected rows as reviewed", "GSTW_MarkReviewed"), _
@@ -148,13 +148,23 @@ Public Sub ReportError(ByVal step As String, ByVal message As String, _
            vbExclamation, "GST workpaper"
 End Sub
 
-' What the failed step may have written must be told truthfully. Finish saves
+' What the failed step may have written must be told truthfully, per step, so
+' the accountant knows whether pressing the button again is safe. Finish saves
 ' Memory before its sheet updates, so it can leave learned rows behind; a
 ' blanket "nothing changed" would be a lie after that point.
 Private Function DataNoteFor(ByVal step As String) As String
     If InStr(1, step, "Finish", vbTextCompare) > 0 Then
         DataNoteFor = "Memory may already hold newly learned rows and some " & _
-                      "History rows may have been written. Check the Audit sheet."
+                      "History rows may have been written. Check the Audit sheet. " & _
+                      "Finishing again is safe: a file is never learned twice."
+    ElseIf InStr(1, step, "Import", vbTextCompare) > 0 Then
+        DataNoteFor = "Bank lines added before the stop stay on the Bank sheet. Before importing " & _
+                      "again, check 'Bank total agrees with the coding total' on the Checks sheet."
+    ElseIf InStr(1, step, "LLM", vbTextCompare) > 0 Or InStr(1, step, "Auto-code", vbTextCompare) > 0 Then
+        DataNoteFor = "Codes already written are kept and the rest stay uncoded. " & _
+                      "It is safe to run the step again."
+    ElseIf InStr(1, step, "Build", vbTextCompare) > 0 Or InStr(1, step, "Recalc", vbTextCompare) > 0 Then
+        DataNoteFor = "Your coding was not changed. It is safe to run the step again."
     Else
         DataNoteFor = "Some rows may have been written; check the Audit sheet."
     End If

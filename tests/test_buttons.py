@@ -27,7 +27,7 @@ HOME_ACTIONS = [
     ("0   Eat old workpapers", "GSTW_EatOldWorkpapers"),
     ("1   Import bank file", "GSTW_ImportBankFile"),
     ("2   Auto-code with rules", "GSTW_AutoCode"),
-    ("3   Code the rest with the LLM", "GSTW_LLMCode"),
+    ("3   Code the rest with the AI", "GSTW_LLMCode"),
     ("4   Build workpaper and checks", "GSTW_BuildWorkpaper"),
     ("Run steps 2-4", "GSTW_RunAll"),
     ("Mark selected rows as reviewed", "GSTW_MarkReviewed"),

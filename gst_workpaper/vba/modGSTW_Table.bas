@@ -98,7 +98,15 @@ Public Function CellText(ByVal lo As ListObject, ByVal rowIndex As Long, ByVal h
     Dim idx As Long
     idx = ColIdx(lo, header)
     If idx = 0 Then Exit Function
-    CellText = Trim$(CStr(lo.DataBodyRange.Cells(rowIndex, idx).Value & ""))
+    CellText = SafeText(lo.DataBodyRange.Cells(rowIndex, idx).Value)
+End Function
+
+' A cell showing #N/A or #REF! holds an Error variant; "& """ on it raises
+' run-time error 13. Read it as blank so one bad cell cannot stop a step.
+Public Function SafeText(ByVal v As Variant) As String
+    If IsError(v) Then Exit Function
+    If IsNull(v) Or IsEmpty(v) Then Exit Function
+    SafeText = Trim$(CStr(v))
 End Function
 
 Public Function CellNum(ByVal lo As ListObject, ByVal rowIndex As Long, ByVal header As String) As Double

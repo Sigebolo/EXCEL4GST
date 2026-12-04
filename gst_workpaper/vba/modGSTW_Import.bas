@@ -116,7 +116,8 @@ Public Function ImportBankFile(ByVal filePath As String) As String
             "Could not find an amount column, or debit and credit columns, in the header."
     End If
 
-    firstDataRow = IIf(hasHeader, headerRow + 1, 1)
+    ' No header: lines(0) is the first transaction, not a header to skip.
+    firstDataRow = IIf(hasHeader, headerRow + 1, 0)
 
     ' Existing fingerprints: an import must never double-count a line. Rows
     ' written before occurrence numbers existed have no "#n" suffix, so read
@@ -168,7 +169,9 @@ Public Function ImportBankFile(ByVal filePath As String) As String
                     Dim amount As Double
                     amount = ParseAmount(FieldAt(fields, colAmount))
                     If colAmount = 0 Then
-                        amount = ParseAmount(FieldAt(fields, colCredit)) - ParseAmount(FieldAt(fields, colDebit))
+                        ' Some exports already sign the Debit column; money out
+                        ' is negative either way.
+                        amount = Abs(ParseAmount(FieldAt(fields, colCredit))) - Abs(ParseAmount(FieldAt(fields, colDebit)))
                     End If
                     Dim balance As Double
                     balance = ParseAmount(FieldAt(fields, colBalance))

@@ -5,6 +5,9 @@ Option Explicit
 ' work (screen off, manual calculation), reports its own error to the Audit
 ' sheet, and never leaves the workbook half-calculated.
 
+' The error text of the step that just failed, read before BusyEnd runs.
+Private failText As String
+
 Public Sub GSTW_ImportBankFile()
     Dim picked As Variant
     Dim result As String
@@ -35,8 +38,10 @@ Public Sub GSTW_ImportBankFile()
     Exit Sub
 
 Fail:
+    ' Read the cause first: BusyEnd's On Error Resume Next resets Err.
+    failText = Err.Description
     BusyEnd
-    ReportError "Import bank file", Err.Description
+    ReportError "Import bank file", failText
 End Sub
 
 Public Sub GSTW_AutoCode()
@@ -52,8 +57,10 @@ Public Sub GSTW_AutoCode()
     Exit Sub
 
 Fail:
+    ' Read the cause first: BusyEnd's On Error Resume Next resets Err.
+    failText = Err.Description
     BusyEnd
-    ReportError "Auto-code with rules", Err.Description
+    ReportError "Auto-code with rules", failText
 End Sub
 
 Public Sub GSTW_LLMCode()
@@ -68,9 +75,11 @@ Public Sub GSTW_LLMCode()
         Exit Sub
     End If
 
-    If Not Confirm("Send " & pending & " uncoded row(s) to:" & vbCrLf & vbCrLf & _
+    If Not Confirm(pending & " bank line(s) still have no code." & vbCrLf & vbCrLf & _
+                   "If you continue, the date, description and amount of each line are sent over " & _
+                   "the internet to the AI service below, and the provider may charge for it:" & vbCrLf & vbCrLf & _
                    "  " & CfgText("Cfg_LLMModel") & vbCrLf & "  " & CfgText("Cfg_LLMEndpoint") & vbCrLf & vbCrLf & _
-                   "The provider may charge for these calls. Continue?", "LLM coding") Then
+                   "Yes = send them.  No = leave them for you to code by hand.", "Send to the AI?") Then
         Exit Sub
     End If
 
@@ -83,8 +92,10 @@ Public Sub GSTW_LLMCode()
     Exit Sub
 
 Fail:
+    ' Read the cause first: BusyEnd's On Error Resume Next resets Err.
+    failText = Err.Description
     BusyEnd
-    ReportError "Code with the LLM", Err.Description
+    ReportError "Code with the LLM", failText
 End Sub
 
 Public Sub GSTW_BuildWorkpaper()
@@ -102,8 +113,10 @@ Public Sub GSTW_BuildWorkpaper()
     Exit Sub
 
 Fail:
+    ' Read the cause first: BusyEnd's On Error Resume Next resets Err.
+    failText = Err.Description
     BusyEnd
-    ReportError "Build workpaper", Err.Description
+    ReportError "Build workpaper", failText
 End Sub
 
 Public Sub GSTW_RunAll()
@@ -120,9 +133,14 @@ Public Sub GSTW_RunAll()
     pending = UncodedCount()
     If pending > 0 Then
         If Len(CfgText("Cfg_LLMKey")) > 0 Then
-            If Confirm(result & vbCrLf & vbCrLf & pending & " row(s) are still uncoded." & vbCrLf & _
-                       "Send them to " & CfgText("Cfg_LLMModel") & " now? The provider may charge for the calls.", _
-                       "Run all") Then
+            ' The rules result is shown first on its own, so "Yes" can only
+            ' mean "send to the AI".
+            ShowSummary "Coding with rules done", result
+            If Confirm(pending & " bank line(s) are still uncoded." & vbCrLf & vbCrLf & _
+                       "Send them to the AI now (" & CfgText("Cfg_LLMModel") & ")? The date, description " & _
+                       "and amount of each line go over the internet, and the provider may charge for it." & _
+                       vbCrLf & vbCrLf & "Yes = send them.  No = update the workpaper without them.", _
+                       "Send to the AI?") Then
                 BusyBegin
                 result = result & vbCrLf & vbCrLf & CodeWithLLM()
                 BusyEnd
@@ -143,8 +161,10 @@ Public Sub GSTW_RunAll()
     Exit Sub
 
 Fail:
+    ' Read the cause first: BusyEnd's On Error Resume Next resets Err.
+    failText = Err.Description
     BusyEnd
-    ReportError "Run all", Err.Description
+    ReportError "Run all", failText
 End Sub
 
 Public Sub GSTW_MarkReviewed()
@@ -159,7 +179,9 @@ Public Sub GSTW_MarkReviewed()
     Exit Sub
 
 Fail:
-    ReportError "Mark reviewed", Err.Description
+    ' Read the cause first: BusyEnd's On Error Resume Next resets Err.
+    failText = Err.Description
+    ReportError "Mark reviewed", failText
 End Sub
 
 Public Sub GSTW_LearnNow()
@@ -177,8 +199,10 @@ Public Sub GSTW_LearnNow()
     Exit Sub
 
 Fail:
+    ' Read the cause first: BusyEnd's On Error Resume Next resets Err.
+    failText = Err.Description
     BusyEnd
-    ReportError "Learn from this workpaper", Err.Description
+    ReportError "Learn from this workpaper", failText
 End Sub
 
 Public Sub GSTW_ClearKey()
@@ -196,7 +220,9 @@ Public Sub GSTW_ClearKey()
     Exit Sub
 
 Fail:
-    ReportError "Clear API key", Err.Description
+    ' Read the cause first: BusyEnd's On Error Resume Next resets Err.
+    failText = Err.Description
+    ReportError "Clear API key", failText
 End Sub
 
 Public Sub GSTW_Recalc()
@@ -208,8 +234,10 @@ Public Sub GSTW_Recalc()
     Exit Sub
 
 Fail:
+    ' Read the cause first: BusyEnd's On Error Resume Next resets Err.
+    failText = Err.Description
     BusyEnd
-    ReportError "Recalculate", Err.Description
+    ReportError "Recalculate", failText
 End Sub
 
 ' --- Support ------------------------------------------------------------

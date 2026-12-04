@@ -172,12 +172,17 @@ Private Function BuildMemory(ByVal coding As ListObject, ByVal withAmount As Boo
     dict.CompareMode = 1 ' TextCompare
 
     For i = 1 To DataRows(coding)
-        code = CellText(coding, i, "Code")
-        signature = MemoSignature(CellText(coding, i, "Memo"))
-        If Len(code) > 0 And Len(signature) > 0 Then
-            key = signature
-            If withAmount Then key = key & "|" & Format$(CellNum(coding, i, "Amount"), "0.00")
-            If Not dict.Exists(key) Then dict(key) = code
+        ' Only a settled row may teach the next one. A Review row, an LLM
+        ' answer below the confidence bar or an ambiguous keyword tie must not
+        ' come back as a confident "same payee" code.
+        If CellText(coding, i, "Status") = "Coded" Then
+            code = CellText(coding, i, "Code")
+            signature = MemoSignature(CellText(coding, i, "Memo"))
+            If Len(code) > 0 And Len(signature) > 0 Then
+                key = signature
+                If withAmount Then key = key & "|" & Format$(CellNum(coding, i, "Amount"), "0.00")
+                If Not dict.Exists(key) Then dict(key) = code
+            End If
         End If
     Next i
     Set BuildMemory = dict

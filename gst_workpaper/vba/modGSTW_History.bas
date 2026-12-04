@@ -30,14 +30,20 @@ Private Const EXPENSE_MIN As Long = 300
 Private Const EXPENSE_MAX As Long = 499
 Private Const HEADER_SCAN_ROWS As Long = 30
 Private Const MAX_COLUMNS As Long = 60
-Private Const CHOICE_FIRST_ROW As Long = 5
-Private Const CHOICE_LAST_ROW As Long = 400
+' Hidden helper columns the builder lays out (builder.HEADER_MAP_HELPER_COL / _LABEL_COL).
+Private Const CHOICE_FIRST_ROW As Long = 2
+Private Const CHOICE_CODE_COL As Long = 26     ' Z
+Private Const CHOICE_LABEL_COL As Long = 27    ' AA
+Private Const CHOICE_NAME As String = "HeaderMapCodeList"
 
 Private headerMap As Object       ' NormHeading -> chart code or IGNORE
 ' Writing an answer to the mapping list raises Workbook_SheetChange, which
 ' sends the same edit straight back here. Without this flag that would recurse
 ' until the stack gave out.
 Private inMappingApply As Boolean
+' Headings answered on the mapping list since the last scan. Each answer is
+' applied at once and leaves the list, so the list itself cannot be counted.
+Private answeredThisRun As Long
 Private headerText As Object      ' NormHeading -> heading as written
 Private mapSetBy As Object
 Private mapSetAt As Object
@@ -162,7 +168,7 @@ Public Sub FinishHistory()
     hand = HandMappedCount()
     remaining = ApplyMappingList()
     If remaining > 0 Then
-        ShowSummary "Eat old workpapers", remaining & " heading(s) still need an answer." & vbCrLf & vbCrLf & _
+        ShowSummary "Eat old workpapers", UnansweredHeadings() & " heading(s) still need an answer." & vbCrLf & vbCrLf & _
             "On the History sheet pick a chart account, IGNORE, or NEW - Add as new account " & _
             "for each one, then press Finish again."
         Exit Sub
@@ -382,18 +388,9 @@ Private Function SkipText(ByVal stat As Object) As String
     If total > 0 Then SkipText = " | skipped " & total & " (" & out & ")"
 End Function
 
-' Headings the accountant had to answer: every row on the mapping list has a
-' code only because someone chose one, so the count is the list itself.
+' Headings the accountant answered on the mapping list since the last scan.
 Private Function HandMappedCount() As Long
-    Dim mapTable As ListObject
-    Dim i As Long
-
-    Set mapTable = Tbl(T_HEADERMAP)
-    If mapTable Is Nothing Then Exit Function
-
-    For i = 1 To DataRows(mapTable)
-        If Len(CellText(mapTable, i, "Code")) > 0 Then HandMappedCount = HandMappedCount + 1
-    Next i
+    HandMappedCount = answeredThisRun
 End Function
 
 ' R7.1: one message, every number the accountant needs to judge the run.
@@ -465,6 +462,7 @@ Private Sub RunScan(ByVal folder As String)
     Set overrides = LayoutOverrides()
     BusyBegin
     LoadHeaderMap True
+    answeredThisRun = 0
     ClearTable RequireTbl(T_HEADERMAP)
     ClearTable RequireTbl(T_HISTORY)
     RefreshChoices
@@ -475,9 +473,13 @@ Private Sub RunScan(ByVal folder As String)
         Say "Reading " & FileNameOf(CStr(paths(i))) & " (" & i & " of " & paths.Count & ")"
         ScanFile CStr(paths(i)), overrides
     Next i
-    RestoreApp
 
+    ' Built while events are still off: each row written to the mapping list
+    ' would otherwise raise Workbook_SheetChange and rebuild the list mid-loop.
+    inMappingApply = True
     BuildMappingList
+    inMappingApply = False
+    RestoreApp
     unmapped = CountStatus("Needs mapping")
 
     If unmapped = 0 Then
@@ -488,14 +490,15 @@ Private Sub RunScan(ByVal folder As String)
 
     ActivateHistory
     AuditLog "History", "Read " & filesRead & " file(s), " & sheetsRead & " sheet(s): " & _
-                         unmapped & " heading(s) need a mapping"
+                         UnansweredHeadings() & " heading(s) need a mapping"
     ShowSummary "Eat old workpapers", "Read " & filesRead & " file(s), " & sheetsRead & " sheet(s)." & vbCrLf & vbCrLf & _
-        unmapped & " heading(s) are not in the chart. They are listed on the History sheet - " & _
+        UnansweredHeadings() & " heading(s) are not in the chart. They are listed on the History sheet - " & _
         "pick a code, add it as a new account, or ignore the column, then press Finish." & vbCrLf & vbCrLf & _
         "No source file was changed."
     Exit Sub
 
 Fail:
+    inMappingApply = False
     RestoreApp
     ReportError "Eat old workpapers", Err.Description
 End Sub
@@ -574,6 +577,14 @@ Private Sub ScanFile(ByVal path As String, ByVal overrides As Object)
 
     label = FileNameOf(path)
 
+    ' A file already open in Excel (often this workbook itself, saved in the
+    ' same folder) would be handed back by Workbooks.Open and then closed
+    ' without saving, losing the user's edits. Leave it alone.
+    If IsOpenWorkbook(path) Then
+        WriteHistoryRow label, "", 0, "Skip", "", "", "", "Skipped", "open in Excel - close it and scan again"
+        Exit Sub
+    End If
+
     On Error GoTo Failed
     Set wb = Workbooks.Open(Filename:=path, UpdateLinks:=0, ReadOnly:=True, AddToMru:=False)
     opened = True
@@ -596,6 +607,29 @@ Failed:
     On Error GoTo 0
 End Sub
 
+Private Function IsOpenWorkbook(ByVal path As String) As Boolean
+    Dim wb As Workbook
+    For Each wb In Application.Workbooks
+        If StrComp(wb.FullName, path, vbTextCompare) = 0 Then
+            IsOpenWorkbook = True
+            Exit Function
+        End If
+    Next wb
+End Function
+
+' UsedRange keeps every row that was ever formatted; a sheet formatted down to
+' row 5000 would otherwise produce thousands of "payee is blank" rows. Walk
+' back to the last row that holds a value.
+Private Function LastValueRow(ByVal ws As Worksheet, ByVal lastRow As Long, ByVal lastCol As Long) As Long
+    Dim found As Range
+    On Error Resume Next
+    Set found = ws.Range(ws.Cells(1, 1), ws.Cells(lastRow, lastCol)).Find( _
+        What:="*", LookIn:=xlValues, SearchOrder:=xlByRows, SearchDirection:=xlPrevious)
+    On Error GoTo 0
+    If found Is Nothing Then Exit Function
+    LastValueRow = found.Row
+End Function
+
 Private Sub ScanSheet(ByVal ws As Worksheet, ByVal fileLabel As String, ByVal overrides As Object)
     Dim lastRow As Long
     Dim lastCol As Long
@@ -606,6 +640,7 @@ Private Sub ScanSheet(ByVal ws As Worksheet, ByVal fileLabel As String, ByVal ov
     lastRow = ws.UsedRange.Row + ws.UsedRange.Rows.Count - 1
     lastCol = ws.UsedRange.Column + ws.UsedRange.Columns.Count - 1
     If lastCol > MAX_COLUMNS Then lastCol = MAX_COLUMNS
+    If lastRow >= 2 And lastCol >= 1 Then lastRow = LastValueRow(ws, lastRow, lastCol)
     If lastRow < 2 Or lastCol < 2 Then
         WriteHistoryRow fileLabel, ws.Name, 0, "Skip", "", "", "", "Skipped", "no workpaper table found"
         Exit Sub
@@ -1123,11 +1158,31 @@ Private Sub BuildMappingList()
 
     For Each key In order
         norm = CStr(key)
-        Set lr = mapTable.ListRows.Add
+        ' ClearTable keeps one blank placeholder row; fill it before adding.
+        If AppendableRows(mapTable, "Heading") = 0 And DataRows(mapTable) = 1 Then
+            Set lr = mapTable.ListRows(1)
+        Else
+            Set lr = mapTable.ListRows.Add
+        End If
         lr.Range.Value = Array(CStr(written(norm)), CLng(counts(norm)), CStr(samples(norm)), _
                                "", "Choose", "Expense", "Standard")
     Next key
 End Sub
+
+' Headings on the mapping list that still have no answer. This is the number
+' the accountant has to act on; CountStatus counts History rows instead.
+Private Function UnansweredHeadings() As Long
+    Dim mapTable As ListObject
+    Dim i As Long
+
+    Set mapTable = Tbl(T_HEADERMAP)
+    If mapTable Is Nothing Then Exit Function
+    For i = 1 To DataRows(mapTable)
+        If Len(CellText(mapTable, i, "Heading")) > 0 And Len(CellText(mapTable, i, "Code")) = 0 Then
+            UnansweredHeadings = UnansweredHeadings + 1
+        End If
+    Next i
+End Function
 
 ' Read the answers and make them true: appending new accounts, writing the
 ' header map, then re-resolving every row. Returns how many headings still
@@ -1187,6 +1242,7 @@ Private Function ApplyMappingList() As Long
             SetCodeText mapTable, i, ChoiceText(code)
             SetCell mapTable, i, "Status", statusText
             changed = True
+            answeredThisRun = answeredThisRun + 1
         End If
     Next i
 
@@ -1485,11 +1541,18 @@ End Sub
 
 ' Rewrite the hidden Code dropdown from the current chart, so an account just
 ' added appears in the list without rebuilding the workbook.
+' The Code dropdown on the mapping list reads the name HeaderMapCodeList,
+' which points at the hidden labelled helper column (AA) the builder made:
+' IGNORE, NEW, then "code account" per chart row. Column Z keeps the plain
+' codes for older files. Both sit outside every table on the sheet, so a
+' refresh can never overwrite the mapping list itself.
 Private Sub RefreshChoices()
     Dim ws As Worksheet
     Dim coa As ListObject
     Dim i As Long
     Dim row As Long
+    Dim oldLast As Long
+    Dim code As String
 
     On Error Resume Next
     Set ws = Sh(SHEET_HISTORY)
@@ -1497,26 +1560,37 @@ Private Sub RefreshChoices()
     Set coa = Tbl(T_COA)
     On Error GoTo 0
 
-    For row = CHOICE_FIRST_ROW To CHOICE_LAST_ROW
-        ws.Cells(row, 11).Value = ""
-    Next row
+    oldLast = ws.Cells(ws.Rows.Count, CHOICE_LABEL_COL).End(xlUp).Row
+    If ws.Cells(ws.Rows.Count, CHOICE_CODE_COL).End(xlUp).Row > oldLast Then
+        oldLast = ws.Cells(ws.Rows.Count, CHOICE_CODE_COL).End(xlUp).Row
+    End If
+    If oldLast >= CHOICE_FIRST_ROW Then
+        ws.Range(ws.Cells(CHOICE_FIRST_ROW, CHOICE_CODE_COL), ws.Cells(oldLast, CHOICE_LABEL_COL)).ClearContents
+    End If
 
-    row = CHOICE_FIRST_ROW
+    ws.Cells(CHOICE_FIRST_ROW, CHOICE_CODE_COL).Value = CODE_IGNORE
+    ws.Cells(CHOICE_FIRST_ROW, CHOICE_LABEL_COL).Value = CODE_IGNORE
+    ws.Cells(CHOICE_FIRST_ROW + 1, CHOICE_LABEL_COL).Value = NEW_CAPTION
+
+    row = CHOICE_FIRST_ROW + 2
     If Not coa Is Nothing Then
         For i = 1 To DataRows(coa)
-            If row > CHOICE_LAST_ROW - 2 Then Exit For
-            If Len(CellText(coa, i, "Code")) > 0 Then
-                ws.Cells(row, 11).Value = CellText(coa, i, "Code") & " " & CellText(coa, i, "Account")
+            code = CellText(coa, i, "Code")
+            If Len(code) > 0 Then
+                ws.Cells(row - 1, CHOICE_CODE_COL).NumberFormat = "@"
+                ws.Cells(row - 1, CHOICE_CODE_COL).Value = code
+                ws.Cells(row, CHOICE_LABEL_COL).NumberFormat = "@"
+                ws.Cells(row, CHOICE_LABEL_COL).Value = Trim$(code & " " & CellText(coa, i, "Account"))
                 row = row + 1
             End If
         Next i
     End If
 
-    If row <= CHOICE_LAST_ROW Then
-        ws.Cells(row, 11).Value = CODE_IGNORE
-        row = row + 1
-    End If
-    If row <= CHOICE_LAST_ROW Then ws.Cells(row, 11).Value = NEW_CAPTION
+    On Error Resume Next
+    ThisWorkbook.Names(CHOICE_NAME).RefersTo = "='" & ws.Name & "'!" & _
+        ws.Range(ws.Cells(CHOICE_FIRST_ROW, CHOICE_LABEL_COL), ws.Cells(row - 1, CHOICE_LABEL_COL)).Address
+    Err.Clear
+    On Error GoTo 0
 End Sub
 
 ' --- Heading vocabulary --------------------------------------------------

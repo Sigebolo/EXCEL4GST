@@ -145,7 +145,7 @@ def test_gst_is_driven_by_the_chart_not_typed(workbook):
     assert "tblCoding[Amount]" in box_formula("Box5")
     assert "tblCoding[GST]" in box_formula("Box8")
     assert "tblCoding[GST]" in box_formula("Box12")
-    assert box_formula("Box15") == "=Box10-Box14"
+    assert box_formula("Box15") == "=GST101_Box10-GST101_Box14"
 
 
 def test_checks_are_formulas_over_tables(workbook):
@@ -995,7 +995,9 @@ def test_coding_code_column_is_text_with_a_chart_dropdown(workbook):
     dv = code_dv[0]
     assert dv.formula1 == 'INDIRECT("tblCOA[Code]")'
     assert dv.allow_blank is True
-    assert dv.showErrorMessage is False
+    # A warning, never a stop: a person's typed code is still accepted (V1).
+    assert dv.showErrorMessage is True
+    assert dv.errorStyle == "warning"
     assert str(dv.sqref) == f"E{header_row + 1}:E5000"
 
 
@@ -1441,6 +1443,9 @@ def test_report_error_has_three_part_user_text():
     assert 'InStr(1, step, "Finish", vbTextCompare) > 0' in note
     assert "Memory may already hold newly learned rows" in note
     assert "Some rows may have been written; check the Audit sheet." in note
+    # Per step: re-running is safe for coding and build, Import names the check to read.
+    assert "It is safe to run the step again." in note
+    assert "Bank total agrees with the coding total" in note
     assert note.index("Memory may already hold newly learned rows") < \
         note.index("Some rows may have been written")
 

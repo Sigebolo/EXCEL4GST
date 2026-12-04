@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 from openpyxl import Workbook
+from openpyxl.formatting.rule import CellIsRule, FormulaRule
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.workbook.defined_name import DefinedName
@@ -64,6 +65,8 @@ HISTORY_COLS = (
 )
 
 HEADER_MAP_CODES = "HeaderMapCodeList"
+# Formula alias for the GST101 boxes: "Box8" is also the cell address BOX8.
+BOX_ALIAS = "GST101_Box"
 HEADER_MAP_HELPER_COL = 26  # column Z, the plain-code helper kept for older workbooks
 HEADER_MAP_LABEL_COL = 27  # column AA, the labelled helper the dropdown actually reads
 
@@ -331,7 +334,7 @@ def _home_sheet(wb: Workbook) -> None:
         ("KPI_Coded", "Coded", '=COUNTIFS(tblCoding[Status],"Coded",tblCoding[Tx ID],"<>")'),
         ("KPI_Review", "Needs review", '=COUNTIFS(tblCoding[Status],"Review",tblCoding[Tx ID],"<>")'),
         ("KPI_Uncoded", "Uncoded", '=COUNTIFS(tblCoding[Status],"Uncoded",tblCoding[Tx ID],"<>")'),
-        ("KPI_Box15", "Box 15 - GST to pay", "=Box15"),
+        ("KPI_Box15", "Box 15 - GST to pay", "=GST101_Box15"),
         ("KPI_ChecksFailed", "Checks failing", '=COUNTIF(tblChecks[Result],"FAIL")'),
         ("KPI_UncodedValue", "Uncoded value", '=SUMIFS(tblCoding[Amount],tblCoding[Code],"",tblCoding[Tx ID],"<>")'),
     )
@@ -353,18 +356,42 @@ def _home_sheet(wb: Workbook) -> None:
     ws.row_dimensions[6].height = 30
     ws.row_dimensions[7].height = 34
 
+    # A card that needs a person turns amber or red, so the eye goes there first.
+    for name, colour in (("KPI_Review", "FEF3C7"), ("KPI_Uncoded", "FEE2E2"),
+                         ("KPI_ChecksFailed", "FEE2E2")):
+        index = [c[0] for c in cards].index(name)
+        ref = f"{get_column_letter(2 + index)}7"
+        ws.conditional_formatting.add(ref, CellIsRule(
+            operator="greaterThan", formula=["0"], fill=PatternFill("solid", fgColor=colour)))
+
+    # One line that always says what to do next, worked out from the cards.
+    ws["B8"] = "Next step"
+    ws["B8"].font = Font(name="Calibri", size=10, bold=True, color=SLATE)
+    ws["C8"] = ('=IF(OR(Cfg_PeriodStart="",Cfg_GSTNumber=""),'
+                '"Fill in the green cells on the Setup sheet (GST number and period).",'
+                'IF(KPI_Imported=0,"Press 1 Import bank file.",'
+                'IF(KPI_Uncoded>0,KPI_Uncoded&" line(s) have no code: press 3 to code them with the AI, '
+                'or type codes on the Coding sheet.",'
+                'IF(KPI_Review>0,"Check the "&KPI_Review&" amber Review line(s) on the Coding sheet, '
+                'then press 4 Build workpaper and checks.",'
+                'IF(KPI_ChecksFailed>0,"Open the Checks sheet: "&KPI_ChecksFailed&" check(s) are red.",'
+                '"All checks pass. Read GST101, then clear the API key before you send the file.")))))')
+    ws["C8"].font = Font(name="Calibri", size=12, bold=True, color=ACCENT)
+    ws.merge_cells("C8:H8")
+    ws.row_dimensions[8].height = 24
+
     ws["B10"] = "Run"
     ws["B10"].font = Font(name="Calibri", size=11, bold=True, color=ACCENT)
-    ws["B11"] = ("Buttons are added by the workbook macros the first time the file opens. "
-                 "Each button is one step; Run steps 2-4 does steps 2 to 4 in order.")
-    ws["B11"].font = NOTE_FONT
+    ws["B11"] = ("No buttons below? Click Enable Content on the yellow bar at the top of Excel, then close "
+                 "and reopen this file. Each button is one step; Run steps 2-4 does steps 2 to 4 in order.")
+    ws["B11"].font = Font(name="Calibri", size=10, italic=True, color="92400E")
     ws.merge_cells("B11:H11")
 
-    ws["B33"] = "The only setting to maintain is the LLM API key"
+    ws["B33"] = "Before the first job: fill the green cells on Setup"
     ws["B33"].font = Font(name="Calibri", size=12, bold=True, color=ACCENT)
     lines = (
-        "Setup holds the client, the period and the key. The key is the one thing you look after;",
-        "the macros, the GST boxes and the workpaper look after themselves.",
+        "Setup holds the client, GST number, period, opening bank balance and the AI key.",
+        "After that the macros, the GST boxes and the workpaper look after themselves.",
         "",
         "1. Import bank file - reads the CSV, refuses duplicates, then codes with the rules and",
         "   rebuilds the workpaper in the same click. No second button to remember.",
@@ -518,14 +545,31 @@ def _coding_sheet(wb: Workbook) -> None:
     code_letter = get_column_letter(code_col)
     for row in range(r, 5001):
         ws.cell(row=row, column=code_col).number_format = "@"
+    # A warning, not a stop: the accountant may still type a code the chart
+    # does not have yet, but is told so at once instead of finding a blank
+    # Account later.
     code_dv = DataValidation(
         type="list",
         formula1='INDIRECT("tblCOA[Code]")',
         allow_blank=True,
-        showErrorMessage=False,
+        showErrorMessage=True,
+        errorStyle="warning",
+        errorTitle="Code not in the chart",
+        error="This code is not in the chart of accounts, so the row will not reach the return. "
+              "Pick a code from the list, or add the account on the COA sheet first.",
     )
     ws.add_data_validation(code_dv)
     code_dv.add(f"{code_letter}{r}:{code_letter}5000")
+
+    # Status colours: rows that need a person stand out without a filter.
+    status_letter = get_column_letter(CODING_COLS.index("Status") + 1)
+    status_range = f"{status_letter}{r}:{status_letter}5000"
+    ws.conditional_formatting.add(status_range, CellIsRule(
+        operator="equal", formula=['"Uncoded"'], fill=PatternFill("solid", fgColor="FEE2E2"),
+        font=Font(color="991B1B", bold=True)))
+    ws.conditional_formatting.add(status_range, CellIsRule(
+        operator="equal", formula=['"Review"'], fill=PatternFill("solid", fgColor="FEF3C7"),
+        font=Font(color="92400E", bold=True)))
     ws.freeze_panes = f"E{header_row + 1}"
     ws.column_dimensions["D"].width = 14
 
@@ -557,14 +601,14 @@ def _return_sheet(wb: Workbook) -> None:
         (8, "GST on sales", "=SUMIFS(tblCoding[GST],tblCoding[Type],\"Income\")",
          "15/115 of standard-rated income, half of it for Standard 50% accounts."),
         (9, "Debit adjustments", 0, "Manual: credit notes, bad debts recovered, adjustments."),
-        (10, "GST collected", "=Box8+Box9", "Box 8 plus Box 9."),
+        (10, "GST collected", "=GST101_Box8+GST101_Box9", "Box 8 plus Box 9."),
         (11, "Total purchases and expenses", "=-SUMIFS(tblCoding[Amount],tblCoding[Type],\"Expense\",tblCoding[Taxable],\"Yes\")-SUMIFS(tblCoding[Amount],tblCoding[Type],\"Asset\",tblCoding[Taxable],\"Yes\")",
          "Taxable purchases and expenses including GST (Box 13 reconciles to this)."),
         (12, "GST on purchases", "=-SUMIFS(tblCoding[GST],tblCoding[Type],\"Expense\")-SUMIFS(tblCoding[GST],tblCoding[Type],\"Asset\")",
          "Input GST on coded purchases, expenses and taxable assets."),
         (13, "Credit adjustments", 0, "Manual: credit notes received, adjustments."),
-        (14, "Total GST credit", "=Box12+Box13", "Box 12 plus Box 13."),
-        (15, "GST to pay (or refund)", "=Box10-Box14", "Positive pays IRD; negative is a refund."),
+        (14, "Total GST credit", "=GST101_Box12+GST101_Box13", "Box 12 plus Box 13."),
+        (15, "GST to pay (or refund)", "=GST101_Box10-GST101_Box14", "Positive pays IRD; negative is a refund."),
     )
     for offset, (box, description, value, source) in enumerate(rows):
         r = header_row + 1 + offset
@@ -582,6 +626,7 @@ def _return_sheet(wb: Workbook) -> None:
         if box == 15:
             ws.cell(row=r, column=3).font = Font(name="Calibri", size=12, bold=True, color=ACCENT)
         _defined_name(wb, f"Box{box}", f"'{RETURN}'!$C${r}")
+        _defined_name(wb, f"{BOX_ALIAS}{box}", f"'{RETURN}'!$C${r}")
 
     note_row = header_row + len(rows) + 2
     ws.cell(row=note_row, column=1, value="Supporting figures").font = Font(name="Calibri", size=11, bold=True, color=ACCENT)
@@ -590,7 +635,7 @@ def _return_sheet(wb: Workbook) -> None:
         ("Expense total", "=SUMIFS(tblCoding[Amount],tblCoding[Type],\"Expense\")"),
         ("Transactions in period", '=COUNTIFS(tblCoding[Tx ID],"<>")'),
         ("Uncoded rows", '=COUNTIFS(tblCoding[Tx ID],"<>",tblCoding[Status],"Uncoded")'),
-        ("Net GST position", "=Box15"),
+        ("Net GST position", "=GST101_Box15"),
     )
     for offset, (label, formula) in enumerate(support, start=1):
         r = note_row + offset
@@ -652,7 +697,9 @@ def _checks_sheet(wb: Workbook) -> str:
 
     checks = (
         ("Every bank row has been coded",
-         '=IF(COUNTIFS(tblCoding[Tx ID],"<>",tblCoding[Status],"Uncoded")=0,"PASS","FAIL")',
+         # A row whose code was cleared by hand keeps Status "Coded" but falls out
+         # of every box, so a blank Code fails this check too.
+         '=IF(COUNTIFS(tblCoding[Tx ID],"<>",tblCoding[Status],"Uncoded")+COUNTIFS(tblCoding[Tx ID],"<>",tblCoding[Status],"<>Excluded",tblCoding[Code],"")=0,"PASS","FAIL")',
          "Blocking", "No transaction is missing from the return."),
         ("No duplicate bank rows",
          '=IF(SUMPRODUCT((tblTx[Fingerprint]<>"")*(COUNTIF(tblTx[Fingerprint],tblTx[Fingerprint])>1))=0,"PASS","FAIL")',
@@ -662,12 +709,12 @@ def _checks_sheet(wb: Workbook) -> str:
          "Blocking", "Every banked dollar reached the workpaper once."),
         ("Every code exists in the chart",
          '=IF(COUNTIFS(tblCoding[Tx ID],"<>",tblCoding[Code],"<>",tblCoding[Account],"")=0,"PASS","FAIL")',
-         "Blocking", "No code that VLOOKUP cannot resolve."),
+         "Blocking", "Every code typed on Coding is an account in the chart."),
         ("Every coded row has a GST treatment",
          '=IF(COUNTIFS(tblCoding[Tx ID],"<>",tblCoding[Code],"<>",tblCoding[GST Treatment],"")=0,"PASS","FAIL")',
          "Blocking", "GST is known for every coded row."),
         ("Box 15 = Box 10 - Box 14",
-         '=IF(ABS(Box15-(Box10-Box14))<0.005,"PASS","FAIL")',
+         '=IF(ABS(GST101_Box15-(GST101_Box10-GST101_Box14))<0.005,"PASS","FAIL")',
          "Blocking", "The return lines add up."),
         ("GST number and period are set",
          '=IF(AND(Cfg_GSTNumber<>"",Cfg_PeriodStart<>"",Cfg_PeriodEnd<>""),"PASS","FAIL")',
@@ -684,7 +731,7 @@ def _checks_sheet(wb: Workbook) -> str:
          "Warning", "The accountant has looked at every low-confidence row."),
         ("API key is set when rows still need coding",
          '=IF(OR(COUNTIFS(tblCoding[Status],"Uncoded",tblCoding[Tx ID],"<>")=0,Cfg_LLMKey<>""),"PASS","FAIL")',
-         "Warning", "The LLM step can run if you ask it to."),
+         "Warning", "The AI coding step can run if you ask it to."),
     )
     for offset, (name, formula, severity, proof) in enumerate(checks):
         r = header_row + 1 + offset
@@ -698,6 +745,19 @@ def _checks_sheet(wb: Workbook) -> str:
         ws.cell(row=r, column=4).alignment = Alignment(wrap_text=True, vertical="center")
     last = header_row + len(checks)
     _add_table(ws, "tblChecks", f"A{header_row}:D{last}", style="TableStyleMedium2")
+    first = header_row + 1
+    result_range = f"B{first}:B{last}"
+    ws.conditional_formatting.add(result_range, CellIsRule(
+        operator="equal", formula=['"PASS"'], fill=PatternFill("solid", fgColor="DCFCE7"),
+        font=Font(color="166534", bold=True)))
+    # A failing warning is amber; a failing blocking check is red.
+    ws.conditional_formatting.add(result_range, FormulaRule(
+        formula=[f'AND(B{first}="FAIL",C{first}="Warning")'],
+        fill=PatternFill("solid", fgColor="FEF3C7"), font=Font(color="92400E", bold=True),
+        stopIfTrue=True))
+    ws.conditional_formatting.add(result_range, CellIsRule(
+        operator="equal", formula=['"FAIL"'], fill=PatternFill("solid", fgColor="FEE2E2"),
+        font=Font(color="991B1B", bold=True)))
     ws.freeze_panes = f"A{header_row + 1}"
     return f"A{header_row}:D{last}"
 
