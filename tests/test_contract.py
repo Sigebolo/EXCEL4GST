@@ -813,6 +813,33 @@ def test_history_module_exists_with_option_explicit():
     assert "ApplyMappingList" in text
 
 
+def test_finish_learns_history_rows_into_memory_once_per_file():
+    """R5/R7: Finish writes payee-level rules, audits each file, and a second
+    Finish cannot double the counts."""
+    text = (kit.VBA_DIR / "modGSTW_History.bas").read_text(encoding="utf-8")
+
+    # R5.1: payee-level rule, learned from that file, merged into the CSV first.
+    assert "RememberHistory(payee, code, fileLabel)" in text
+    assert "EnsureMemoryLoaded True" in text
+    assert "SaveMemory()" in text
+
+    # R5.5: the audit row is the record of a learned file, so a re-run skips it.
+    assert "Private Function HistoryAlreadyImported(" in text
+    assert 'CellText(audit, i, "Action") = "History file"' in text
+    assert 'If Not CBool(stat("imported")) Then' in text
+
+    # R5.7: one audit row per file, and the file name comes first so the next
+    # run can match it.
+    assert 'AuditLog "History file", CStr(key) & " | "' in text
+    assert "ConflictCount(stat)" in text
+    assert "SkipText(stat)" in text
+
+    # R7.1: the one summary names the layout split and the conflicts.
+    assert 'vertical, " & horizontal & " horizontal).' in text
+    assert "payee(s) coded two ways" in text
+    assert "Headings answered on the mapping list: " in text
+
+
 def test_guide_starts_with_the_old_workpapers_note(workbook):
     guide = workbook[builder.GUIDE]
     values = [guide.cell(row=r, column=2).value for r in range(1, 12)]

@@ -576,7 +576,7 @@ Private Function RememberCore(ByVal memo As String, ByVal amount As Variant, _
 
     ' A person has decided. Any earlier answer for the same payee and amount is
     ' superseded, so a conflict cannot survive the review that settles it.
-    If forgetConflicts Then ForgetConflicts lo, key, amount, code
+    If forgetConflicts Then DropConflictingRows lo, key, amount, code
 
     If DataRows(lo) = 1 Then
         If Len(CellText(lo, 1, "Key")) = 0 Then blankRow = 1
@@ -659,7 +659,7 @@ End Function
 ' Delete other codes remembered for the same payee and the same amount. A
 ' blank Amount is a deliberate "any amount" rule and is left alone; a numeric
 ' amount only speaks for itself, so only numeric matches are removed.
-Private Sub ForgetConflicts(ByVal lo As ListObject, ByVal key As String, _
+Private Sub DropConflictingRows(ByVal lo As ListObject, ByVal key As String, _
                             ByVal amount As Double, ByVal keepCode As String)
     Dim i As Long
     Dim rowAmount As String
@@ -809,7 +809,7 @@ Private Function WholeOrZero(ByVal text As String) As Long
     End If
 End Function
 
-Private Function IsHeaderRow(ByVal fields() As String) As Boolean
+Private Function IsHeaderRow(fields() As String) As Boolean
     Dim hasKey As Boolean
     Dim hasCode As Boolean
     Dim i As Long
@@ -820,7 +820,7 @@ Private Function IsHeaderRow(ByVal fields() As String) As Boolean
     IsHeaderRow = hasKey And hasCode
 End Function
 
-Private Function ColumnMap(ByVal fields() As String) As Object
+Private Function ColumnMap(fields() As String) As Object
     Dim map As Object
     Dim i As Long
     Set map = CreateObject("Scripting.Dictionary")
@@ -830,7 +830,7 @@ Private Function ColumnMap(ByVal fields() As String) As Object
     Set ColumnMap = map
 End Function
 
-Private Function FieldAt(ByVal fields() As String, ByVal map As Object, ByVal name As String) As String
+Private Function FieldAt(fields() As String, ByVal map As Object, ByVal name As String) As String
     Dim idx As Long
     If map Is Nothing Then Exit Function
     If Not map.Exists(name) Then Exit Function

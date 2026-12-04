@@ -34,6 +34,10 @@ Private Const CHOICE_FIRST_ROW As Long = 5
 Private Const CHOICE_LAST_ROW As Long = 400
 
 Private headerMap As Object       ' NormHeading -> chart code or IGNORE
+' Writing an answer to the mapping list raises Workbook_SheetChange, which
+' sends the same edit straight back here. Without this flag that would recurse
+' until the stack gave out.
+Private inMappingApply As Boolean
 Private headerText As Object      ' NormHeading -> heading as written
 Private mapSetBy As Object
 Private mapSetAt As Object
@@ -118,15 +122,28 @@ Fail:
     ReportError "Scan again", Err.Description
 End Sub
 
-' Save every answer on the mapping list, then say where the run stands. The
-' Memory write is the next task; this step never pretends it happened.
+' Finish: answers become memory. Every coded row is written as a payee-level
+' rule (blank Amount) with Source = History; the same payee seen twice counts
+' its Uses twice, and a second code for one payee stays a second row so the
+' next statement asks instead of guessing (R5.3, R5.4). A file a previous
+' Finish already learned is skipped, so pressing Finish twice cannot double
+' the counts (R5.5). Nothing a person reviewed is deleted or relabelled (R5.6).
 Public Sub FinishHistory()
     Dim remaining As Long
     Dim ready As Long
+    Dim hand As Long
+    Dim imported As Long
+    Dim stats As Object
+    Dim learned As Long
+    Dim merged As Long
+    Dim saved As String
 
     On Error GoTo Fail
 
     LoadHeaderMap
+    ' Counted before applying: the answers typed on the mapping list are the
+    ' headings a person had to settle.
+    hand = HandMappedCount()
     remaining = ApplyMappingList()
     If remaining > 0 Then
         ShowSummary "Eat old workpapers", remaining & " heading(s) still need an answer." & vbCrLf & vbCrLf & _
@@ -136,18 +153,267 @@ Public Sub FinishHistory()
     End If
 
     ready = CountStatus("Ready")
-    RefreshChoices
-    AuditLog "History", "Answers saved: " & ready & " row(s) ready, header map " & HeaderMapPath()
 
-    ShowSummary "Eat old workpapers", "Every heading has an answer, saved to:" & vbCrLf & _
-        "  " & HeaderMapPath() & vbCrLf & vbCrLf & _
-        ready & " row(s) are ready from " & filesRead & " file(s) and " & sheetsRead & " sheet(s)." & vbCrLf & vbCrLf & _
-        "Writing them to Memory (Finish) is not built yet."
+    ' Merge into what the memory file already holds, never over it.
+    EnsureMemoryLoaded True
+
+    Set stats = CreateObject("Scripting.Dictionary")
+    learned = LearnHistory(stats, merged, imported)
+    saved = SaveMemory()
+    SaveHeaderMap
+    RefreshChoices
+    AuditHistory stats, learned, merged
+    AuditLog "History", "Finish: " & learned & " new rule(s), " & merged & " updated, " & _
+                         imported & " file(s) already imported, header map " & HeaderMapPath()
+
+    ShowSummary "Eat old workpapers", FinishText(ready, learned, merged, imported, hand, stats, saved)
+    ActivateHistory
     Exit Sub
 
 Fail:
     ReportError "Finish the old workpapers", Err.Description
 End Sub
+
+' One pass over the History rows: learn every Ready row, and collect the
+' per-file counts the audit row and the summary need.
+Private Function LearnHistory(ByVal stats As Object, ByRef merged As Long, _
+                              ByRef imported As Long) As Long
+    Dim history As ListObject
+    Dim i As Long
+    Dim fileLabel As String
+    Dim stat As Object
+    Dim payee As String
+    Dim code As String
+    Dim outcome As Long
+    Dim key As Variant
+
+    Set history = RequireTbl(T_HISTORY)
+
+    For i = 1 To DataRows(history)
+        fileLabel = CellText(history, i, "File")
+        If Len(fileLabel) > 0 Then
+            Set stat = StatFor(stats, fileLabel)
+            NoteSheet stat, CellText(history, i, "Sheet"), CellText(history, i, "Layout")
+
+            If CellText(history, i, "Status") = "Ready" Then
+                payee = CellText(history, i, "Payee")
+                code = CellText(history, i, "Code")
+                NoteCode stat, payee, code
+
+                If Not CBool(stat("imported")) Then
+                    outcome = RememberHistory(payee, code, fileLabel)
+                    If outcome = 1 Then
+                        LearnHistory = LearnHistory + 1
+                    ElseIf outcome = 2 Then
+                        merged = merged + 1
+                    End If
+                End If
+                stat("learned") = CLng(stat("learned")) + 1
+            Else
+                NoteSkip stat, CellText(history, i, "Reason")
+            End If
+        End If
+    Next i
+
+    For Each key In stats.Keys
+        Set stat = stats(CStr(key))
+        If CBool(stat("imported")) Then imported = imported + 1
+    Next key
+End Function
+
+Private Function StatFor(ByVal stats As Object, ByVal fileLabel As String) As Object
+    Dim stat As Object
+
+    If Not stats.Exists(fileLabel) Then
+        Set stat = CreateObject("Scripting.Dictionary")
+        Set stat("sheets") = CreateObject("Scripting.Dictionary")   ' sheet -> layout
+        Set stat("skipped") = CreateObject("Scripting.Dictionary")  ' reason -> count
+        Set stat("codes") = CreateObject("Scripting.Dictionary")    ' payee key -> codes
+        stat("learned") = 0&
+        stat("imported") = HistoryAlreadyImported(fileLabel)
+        Set stats(fileLabel) = stat
+    End If
+    Set StatFor = stats(fileLabel)
+End Function
+
+Private Sub NoteSheet(ByVal stat As Object, ByVal sheetName As String, ByVal layoutText As String)
+    Dim sheets As Object
+
+    If Len(sheetName) = 0 Then Exit Sub
+    Set sheets = stat("sheets")
+    If Not sheets.Exists(sheetName) Then sheets(sheetName) = layoutText
+End Sub
+
+Private Sub NoteCode(ByVal stat As Object, ByVal payee As String, ByVal code As String)
+    Dim codes As Object
+    Dim byCode As Object
+    Dim key As String
+
+    key = UCase$(Trim$(MemoSignature(payee)))
+    If Len(key) = 0 Or Len(Trim$(code)) = 0 Then Exit Sub
+
+    Set codes = stat("codes")
+    If Not codes.Exists(key) Then
+        Set byCode = CreateObject("Scripting.Dictionary")
+        Set codes(key) = byCode
+    End If
+    Set byCode = codes(key)
+    If Not byCode.Exists(UCase$(Trim$(code))) Then byCode(UCase$(Trim$(code))) = True
+End Sub
+
+Private Sub NoteSkip(ByVal stat As Object, ByVal reason As String)
+    Dim skipped As Object
+    Dim text As String
+
+    text = Trim$(reason)
+    If Len(text) = 0 Then text = "skipped"
+
+    Set skipped = stat("skipped")
+    If skipped.Exists(text) Then
+        skipped(text) = CLng(skipped(text)) + 1
+    Else
+        skipped(text) = 1&
+    End If
+End Sub
+
+' A file is learned once. The audit row is the record, so a second Finish on
+' the same folder finds it and leaves the counts alone (R5.5).
+Private Function HistoryAlreadyImported(ByVal fileLabel As String) As Boolean
+    Dim audit As ListObject
+    Dim i As Long
+    Dim detail As String
+
+    Set audit = Tbl(T_AUDIT)
+    If audit Is Nothing Then Exit Function
+
+    For i = 1 To DataRows(audit)
+        If CellText(audit, i, "Action") = "History file" Then
+            detail = CellText(audit, i, "Detail")
+            If StrComp(Left$(detail, Len(fileLabel) + 2), fileLabel & " |", vbTextCompare) = 0 Then
+                HistoryAlreadyImported = True
+                Exit Function
+            End If
+        End If
+    Next i
+End Function
+
+' R5.7: one audit row per file - name, layout per sheet, rules, conflicts and
+' the skip reasons. The file name comes first so the next run can match it.
+Private Sub AuditHistory(ByVal stats As Object, ByVal learned As Long, ByVal merged As Long)
+    Dim key As Variant
+    Dim stat As Object
+
+    For Each key In stats.Keys
+        Set stat = stats(CStr(key))
+        ' The row is also the "this file was already imported" marker, so a
+        ' second Finish must not write it again.
+        If Not CBool(stat("imported")) Then
+            AuditLog "History file", CStr(key) & " | " & SheetText(stat) & " | " & _
+                     CLng(stat("learned")) & " row(s) | " & ConflictCount(stat) & " conflict(s)" & _
+                     SkipText(stat)
+        End If
+    Next key
+End Sub
+
+Private Function SheetText(ByVal stat As Object) As String
+    Dim sheets As Object
+    Dim key As Variant
+    Dim out As String
+
+    Set sheets = stat("sheets")
+    For Each key In sheets.Keys
+        If Len(out) > 0 Then out = out & ", "
+        out = out & CStr(key) & " " & CStr(sheets(CStr(key)))
+    Next key
+    SheetText = out
+End Function
+
+' How many payees this file codes two ways: those stay in Review next time.
+Private Function ConflictCount(ByVal stat As Object) As Long
+    Dim codes As Object
+    Dim key As Variant
+    Dim byCode As Object
+
+    Set codes = stat("codes")
+    For Each key In codes.Keys
+        Set byCode = codes(CStr(key))
+        If byCode.Count > 1 Then ConflictCount = ConflictCount + 1
+    Next key
+End Function
+
+Private Function SkipText(ByVal stat As Object) As String
+    Dim skipped As Object
+    Dim key As Variant
+    Dim total As Long
+    Dim out As String
+
+    Set skipped = stat("skipped")
+    For Each key In skipped.Keys
+        total = total + CLng(skipped(CStr(key)))
+        If Len(out) > 0 Then out = out & ", "
+        out = out & CStr(key) & " " & CLng(skipped(CStr(key)))
+    Next key
+    If total > 0 Then SkipText = " | skipped " & total & " (" & out & ")"
+End Function
+
+' Headings the accountant had to answer: every row on the mapping list has a
+' code only because someone chose one, so the count is the list itself.
+Private Function HandMappedCount() As Long
+    Dim mapTable As ListObject
+    Dim i As Long
+
+    Set mapTable = Tbl(T_HEADERMAP)
+    If mapTable Is Nothing Then Exit Function
+
+    For i = 1 To DataRows(mapTable)
+        If Len(CellText(mapTable, i, "Code")) > 0 Then HandMappedCount = HandMappedCount + 1
+    Next i
+End Function
+
+' R7.1: one message, every number the accountant needs to judge the run.
+Private Function FinishText(ByVal ready As Long, ByVal learned As Long, ByVal merged As Long, _
+                            ByVal imported As Long, ByVal hand As Long, ByVal stats As Object, _
+                            ByVal saved As String) As String
+    Dim key As Variant
+    Dim note As Variant
+    Dim stat As Object
+    Dim sheets As Object
+    Dim files As Long
+    Dim totalSheets As Long
+    Dim vertical As Long
+    Dim horizontal As Long
+    Dim conflicts As Long
+    Dim out As String
+
+    For Each key In stats.Keys
+        Set stat = stats(CStr(key))
+        files = files + 1
+        Set sheets = stat("sheets")
+        totalSheets = totalSheets + sheets.Count
+        conflicts = conflicts + ConflictCount(stat)
+        For Each note In sheets.Keys
+            If CStr(sheets(CStr(note))) = "Vertical" Then
+                vertical = vertical + 1
+            ElseIf CStr(sheets(CStr(note))) = "Horizontal" Then
+                horizontal = horizontal + 1
+            End If
+        Next note
+    Next key
+
+    out = "Read " & files & " file(s), " & totalSheets & " sheet(s)" & _
+          " (" & vertical & " vertical, " & horizontal & " horizontal)." & vbCrLf & _
+          "Learned " & learned & " rule(s), " & merged & " already known, from " & ready & " coded row(s)." & vbCrLf
+    If conflicts > 0 Then
+        out = out & "Conflicts: " & conflicts & " payee(s) coded two ways - they stay in Review on the next statement." & vbCrLf
+    Else
+        out = out & "No payee is coded two ways in these files." & vbCrLf
+    End If
+    out = out & "Headings answered on the mapping list: " & hand & vbCrLf
+    If imported > 0 Then
+        out = out & imported & " file(s) were already imported and were not counted again." & vbCrLf
+    End If
+    FinishText = out & vbCrLf & "Header map: " & HeaderMapPath() & vbCrLf & "Memory: " & saved
+End Function
 
 ' --- Scan ----------------------------------------------------------------
 
@@ -651,6 +917,8 @@ Public Sub LoadHeaderMap(Optional ByVal force As Boolean = False)
     Dim heading As String
     Dim norm As String
     Dim code As String
+    Dim headerFields() As String
+    Dim headingWord As String
 
     If mapLoaded And Not force Then Exit Sub
 
@@ -675,6 +943,11 @@ Public Sub LoadHeaderMap(Optional ByVal force As Boolean = False)
     End If
     If Len(text) = 0 Then Exit Sub
 
+    ' VBA cannot index the result of a function call, so the declared header
+    ' is split once here and the first column name is reused per line.
+    headerFields = Split(HEADERMAP_HEADER, ",")
+    headingWord = NormHeading(CStr(headerFields(LBound(headerFields))))
+
     lines = Split(Replace(text, vbCrLf, vbLf), vbLf)
     For i = LBound(lines) To UBound(lines)
         If Len(Trim$(lines(i))) > 0 Then
@@ -684,7 +957,7 @@ Public Sub LoadHeaderMap(Optional ByVal force As Boolean = False)
                 norm = NormHeading(heading)
                 code = Trim$(FieldOf(fields, 2))
                 ' Skip the header row, named by HEADERMAP_HEADER itself.
-                If norm <> NormHeading(Split(HEADERMAP_HEADER, ",")(0)) Then
+                If norm <> headingWord Then
                     If Len(norm) > 0 And Len(code) > 0 Then
                         headerMap(norm) = code
                         headerText(norm) = heading
@@ -844,6 +1117,15 @@ Private Function ApplyMappingList() As Long
     Dim code As String
     Dim statusText As String
     Dim changed As Boolean
+    Dim prevEvents As Boolean
+
+    If inMappingApply Then Exit Function
+    inMappingApply = True
+
+    ' Our own writes must not come back through Workbook_SheetChange.
+    prevEvents = Application.EnableEvents
+    Application.EnableEvents = False
+    On Error GoTo Fail
 
     Set mapTable = RequireTbl(T_HEADERMAP)
     If headerMap Is Nothing Then LoadHeaderMap
@@ -889,6 +1171,15 @@ Private Function ApplyMappingList() As Long
     ResolveHistory
     BuildMappingList
     ApplyMappingList = CountStatus("Needs mapping")
+    GoTo Done
+
+Fail:
+    ' A mapping error must not leave events off or the guard stuck on.
+    Err.Clear
+
+Done:
+    Application.EnableEvents = prevEvents
+    inMappingApply = False
 End Function
 
 ' "310 Accounting fees" -> "310"; "NEW - Add as new account" -> "NEW";
@@ -1289,7 +1580,7 @@ End Function
 
 ' --- Small helpers -------------------------------------------------------
 
-Private Function FieldOf(ByVal fields() As String, ByVal index As Long) As String
+Private Function FieldOf(fields() As String, ByVal index As Long) As String
     If index < 1 Then Exit Function
     If index > UBound(fields) + 1 Then Exit Function
     FieldOf = Trim$(fields(index - 1))
