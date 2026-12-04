@@ -202,11 +202,11 @@ def _read_vertical(values, file_label, sheet_name, header_row, last_row,
                           "no payee or code column")]
 
     rows = []
+    blank = 0
     for row in range(header_row + 1, last_row + 1):
         payee = _text(_cell(values, row, payee_col))
         if not payee:
-            rows.append(_skip_row(file_label, sheet_name, row, "Vertical",
-                                  "payee is blank"))
+            blank += 1
         elif is_total_row(values, row, last_col):
             rows.append(_skip_row(file_label, sheet_name, row, "Vertical",
                                   "total row"))
@@ -220,7 +220,15 @@ def _read_vertical(values, file_label, sheet_name, header_row, last_row,
                     file_label, sheet_name, row, "Vertical", payee, code_value,
                     chart, header_map,
                 ))
+    if blank:
+        rows.append(_skip_row(file_label, sheet_name, header_row, "Vertical",
+                              blank_payee_reason(blank)))
     return rows
+
+
+def blank_payee_reason(count):
+    """Blank-payee rows are counted per sheet, never listed one by one."""
+    return f"{count} row(s) with a blank payee"
 
 
 def _read_horizontal(values, file_label, sheet_name, header_row, last_row,
@@ -236,11 +244,11 @@ def _read_horizontal(values, file_label, sheet_name, header_row, last_row,
     }
 
     rows = []
+    blank = 0
     for row in range(header_row + 1, last_row + 1):
         payee = _text(_cell(values, row, payee_col))
         if not payee:
-            rows.append(_skip_row(file_label, sheet_name, row, "Horizontal",
-                                  "payee is blank"))
+            blank += 1
             continue
         if is_total_row(values, row, last_col):
             rows.append(_skip_row(file_label, sheet_name, row, "Horizontal",
@@ -275,6 +283,9 @@ def _read_horizontal(values, file_label, sheet_name, header_row, last_row,
                 file_label, sheet_name, row, "Horizontal", payee, chosen,
                 chart, header_map,
             ))
+    if blank:
+        rows.append(_skip_row(file_label, sheet_name, header_row, "Horizontal",
+                              blank_payee_reason(blank)))
     return rows
 
 
