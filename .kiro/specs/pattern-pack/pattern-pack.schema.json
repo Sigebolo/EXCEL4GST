@@ -79,10 +79,11 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["payee", "samples", "options"],
+        "required": ["payee", "samples", "direction", "options"],
         "properties": {
           "payee": { "type": "string" },
           "samples": { "type": "array", "maxItems": 3, "items": { "type": "string" } },
+          "direction": { "enum": ["in", "out", "any"], "description": "A refund and a purchase from one payee are two directions, not one conflict." },
           "options": {
             "type": "array", "minItems": 2,
             "items": {
@@ -96,14 +97,15 @@
     },
     "integrity": {
       "type": "object",
-      "required": ["counts", "sha256"],
+      "required": ["counts"],
       "properties": {
         "counts": {
           "type": "object",
+          "required": ["chart", "rules", "conflicts"],
           "properties": { "chart": { "type": "integer" }, "rules": { "type": "integer" }, "conflicts": { "type": "integer" } }
-        },
-        "sha256": { "type": "string", "description": "SHA-256 of JSON.stringify([rules, conflicts]) with keys sorted and no whitespace." }
-      }
+        }
+      },
+      "description": "No content hash in v1: consumers hash the uploaded file bytes themselves (see requirements P1.6)."
     }
   }
 }

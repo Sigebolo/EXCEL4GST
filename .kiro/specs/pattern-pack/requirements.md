@@ -53,7 +53,10 @@ versioned file that carries that knowledge to:
 
 ### P2 Email for review carries the pack
 - P2.1 "Email to accountant for review" (`../send-and-file/`) SHALL attach the pattern pack next
-  to the key-free workpaper copy, unless `Cfg_SendPack = N`.
+  to the key-free workpaper copy, unless `Cfg_SendPack = N`. The recipient is the client's own
+  accountant (`Cfg_ReviewEmail`, editable on Setup). A platform SHALL NOT be assumed to ingest
+  packs from a shared mailbox: a multi-firm platform cannot route one global inbox to the
+  right firm. Getting a pack into a platform is the platform's upload screen (v1) or P4 (v2).
 
 ### P3 Import a pack into this workbook
 - P3.1 Home SHALL show **"8. Import pattern pack"**. It SHALL show a preview on the History
