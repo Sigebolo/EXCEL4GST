@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Sigebolo/EXCEL4GST/.kiro/specs/pattern-pack/pattern-pack.schema.json",
+  "title": "EXCEL4GST Pattern Pack v1",
+  "type": "object",
+  "required": ["format", "version", "exported_at", "tool", "client", "chart", "rules", "conflicts", "integrity"],
+  "additionalProperties": false,
+  "properties": {
+    "format": { "const": "excel4gst.pattern-pack" },
+    "version": { "const": 1 },
+    "exported_at": { "type": "string", "format": "date-time" },
+    "tool": {
+      "type": "object",
+      "required": ["name", "version", "origin"],
+      "properties": {
+        "name": { "type": "string" },
+        "version": { "type": "string" },
+        "origin": { "type": "string", "description": "Stable id of the exporting workbook or platform, e.g. 'excel4gst:<uuid>' or 'smartabacus:<firm>'. Rules carrying this origin are not re-imported by it." }
+      }
+    },
+    "client": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string" },
+        "gst_number": { "type": ["string", "null"], "description": "As typed; consumers compare digits only." },
+        "period_start": { "type": ["string", "null"], "format": "date" },
+        "period_end": { "type": ["string", "null"], "format": "date" }
+      }
+    },
+    "chart": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["code", "account", "type", "gst_treatment"],
+        "properties": {
+          "code": { "type": "string" },
+          "account": { "type": "string" },
+          "type": { "enum": ["Income", "Expense", "Asset", "Liability", "Equity"] },
+          "gst_treatment": { "enum": ["Standard", "Standard 50%", "Zero", "Exempt", "None"] },
+          "judgement": { "type": "boolean", "default": false }
+        }
+      }
+    },
+    "header_map": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["heading", "code"],
+        "properties": {
+          "heading": { "type": "string" },
+          "code": { "type": "string", "description": "A chart code, or IGNORE." }
+        }
+      }
+    },
+    "rules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "payee", "samples", "code", "direction", "uses", "decided_by", "origin"],
+        "properties": {
+          "id": { "type": "string", "description": "Stable within the origin; used for idempotent re-import." },
+          "payee": { "type": "string" },
+          "samples": { "type": "array", "maxItems": 3, "items": { "type": "string" } },
+          "code": { "type": "string" },
+          "account": { "type": "string" },
+          "direction": { "enum": ["in", "out", "any"] },
+          "amount": { "type": ["number", "null"] },
+          "uses": { "type": "integer", "minimum": 1 },
+          "decided_by": { "enum": ["reviewed", "manual", "history", "llm"] },
+          "origin": { "type": "string" },
+          "first_seen": { "type": ["string", "null"], "format": "date" },
+          "last_seen": { "type": ["string", "null"], "format": "date" },
+          "source_file": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "conflicts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["payee", "samples", "options"],
+        "properties": {
+          "payee": { "type": "string" },
+          "samples": { "type": "array", "maxItems": 3, "items": { "type": "string" } },
+          "options": {
+            "type": "array", "minItems": 2,
+            "items": {
+              "type": "object",
+              "required": ["code", "uses"],
+              "properties": { "code": { "type": "string" }, "uses": { "type": "integer" }, "decided_by": { "type": "string" } }
+            }
+          }
+        }
+      }
+    },
+    "integrity": {
+      "type": "object",
+      "required": ["counts", "sha256"],
+      "properties": {
+        "counts": {
+          "type": "object",
+          "properties": { "chart": { "type": "integer" }, "rules": { "type": "integer" }, "conflicts": { "type": "integer" } }
+        },
+        "sha256": { "type": "string", "description": "SHA-256 of JSON.stringify([rules, conflicts]) with keys sorted and no whitespace." }
+      }
+    }
+  }
+}
