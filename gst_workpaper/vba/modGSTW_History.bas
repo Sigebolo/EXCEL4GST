@@ -1183,7 +1183,7 @@ Private Function ApplyMappingList() As Long
             headerText(norm) = heading
             mapSetBy(norm) = CurrentUser()
             mapSetAt(norm) = Format$(Now, "yyyy-mm-dd hh:mm")
-            SetCell mapTable, i, "Code", ChoiceText(code)
+            SetCodeText mapTable, i, ChoiceText(code)
             SetCell mapTable, i, "Status", statusText
             changed = True
         End If
@@ -1273,15 +1273,15 @@ Private Sub ResolveHistory()
                 resolved = ResolveHeading(heading)
 
                 If resolved = CODE_IGNORE Then
-                    SetCell history, i, "Code", ""
+                    SetCodeText history, i, ""
                     SetCell history, i, "Status", "Ignored"
                     SetCell history, i, "Reason", "column ignored"
                 ElseIf Len(resolved) > 0 Then
-                    SetCell history, i, "Code", resolved
+                    SetCodeText history, i, resolved
                     SetCell history, i, "Status", "Ready"
                     SetCell history, i, "Reason", "mapped to " & resolved
                 Else
-                    SetCell history, i, "Code", ""
+                    SetCodeText history, i, ""
                     SetCell history, i, "Status", "Needs mapping"
                     SetCell history, i, "Reason", "heading is not in the chart"
                 End If
@@ -1405,6 +1405,9 @@ Private Sub WriteHistoryRow(ByVal fileLabel As String, ByVal sheetName As String
     Set lr = HistoryTable().ListRows.Add
     lr.Range.Value = Array(fileLabel, sheetName, rowNumber, layoutText, payee, heading, code, _
                            statusText, reason)
+    ' The row write can coerce "0100" to 100; rewrite the Code cell as text so
+    ' a leading-zero chart code survives the round trip.
+    SetCodeText HistoryTable(), lr.Index, code
 End Sub
 
 Private Function CountStatus(ByVal statusText As String) As Long

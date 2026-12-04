@@ -423,6 +423,23 @@ def test_memory_sheet_is_ready_for_the_macros(workbook):
     assert all(ws.cell(row=5, column=c).value is None for c in range(1, 10))
 
 
+def test_memory_and_history_code_columns_are_text(workbook):
+    """A code is an identifier: Memory[Code] and History[Code] must be text so
+    a chart code such as 0100 is not coerced to the number 100."""
+    for sheet_name, cols, header_row in (
+        (builder.MEMORY, builder.MEMORY_COLS, 4),
+        (builder.HISTORY, builder.HISTORY_COLS, 8),
+    ):
+        ws = workbook[sheet_name]
+        code_col = cols.index("Code") + 1
+        assert ws.cell(row=header_row + 1, column=code_col).number_format == "@", sheet_name
+        assert ws.cell(row=header_row + 500, column=code_col).number_format == "@", sheet_name
+
+    # HeaderMap[Code] already holds chart codes, so it stays text too.
+    map_col = 11 + builder.HEADERMAP_COLS.index("Code")
+    assert workbook[builder.HISTORY].cell(row=9, column=map_col).number_format == "@"
+
+
 def test_setup_carries_the_learning_settings(workbook):
     names = set(workbook.defined_names.keys())
     assert {"Cfg_MemoryPath", "Cfg_LearnAuto"} <= names
@@ -463,6 +480,25 @@ def test_the_memory_file_contract_matches_what_is_read_back():
     read_names = set(re.findall(r'FieldAt\(fields, map, "([^"]+)"\)', learn))
     assert read_names, "the memory reader names no columns"
     assert read_names <= {c.lower() for c in builder.MEMORY_COLS}, read_names
+
+
+def test_memory_csv_round_trip_keeps_a_leading_zero_code():
+    """The memory CSV helpers and the Excel write are text all the way through,
+    so a chart code 0100 is loaded and written back as "0100", never 100."""
+    values = ["PACIFIC ENERGY", "", "0100", "1", "2", "Reviewed",
+              "2026-01-01", "Acme 2026-06-30", "sample memo"]
+    line = import_reference.csv_line(values)
+    fields = import_reference.parse_csv_line(line)
+    assert fields[2] == "0100"
+    assert import_reference.csv_line(fields) == line
+
+    learn = (kit.VBA_DIR / "modGSTW_Learn.bas").read_text(encoding="utf-8")
+    save = _vba_proc(learn, "Public Function SaveMemory(", "\nEnd Function")
+    assert 'CellText(lo, i, "Code")' in save
+    load = _vba_proc(learn, "Private Function LoadMemoryFrom(", "\nEnd Function")
+    assert 'FieldAt(fields, map, "code")' in load
+    assert '.Columns(ColIdx(lo, "Code")).NumberFormat = "@"' in load
+    assert "Val(code)" not in load and "CDbl(code)" not in load
 
 
 def test_learn_refactor_shares_its_body_and_keeps_history_honest():
@@ -790,6 +826,36 @@ def test_macro_written_codes_are_stored_as_text():
     assert "Public Sub SetCodeText(" in table
     assert "SetCodeText coding, i, suggestion" in rules
     assert "SetCodeText coding, rowIndex, codes(a)" in llm
+
+
+def test_memory_and_history_code_writes_go_through_setcodetext():
+    """Memory, History and HeaderMap codes are identifiers too: their writes
+    must use SetCodeText (or format the column as text first), never SetCell."""
+    table = (kit.VBA_DIR / "modGSTW_Table.bas").read_text(encoding="utf-8")
+    learn = (kit.VBA_DIR / "modGSTW_Learn.bas").read_text(encoding="utf-8")
+    history = (kit.VBA_DIR / "modGSTW_History.bas").read_text(encoding="utf-8")
+
+    assert "Public Sub SetCodeText(" in table
+
+    load = _vba_proc(learn, "Private Function LoadMemoryFrom(", "\nEnd Function")
+    assert '.Columns(ColIdx(lo, "Code")).NumberFormat = "@"' in load
+
+    core = _vba_proc(learn, "Private Function RememberCore(", "\nEnd Function")
+    assert "SetCodeText lo, i, code" in core
+    assert "SetCodeText lo, idx, code" in core
+    assert 'SetCell lo, i, "Code", code' not in core
+    assert 'SetCell lo, idx, "Code", code' not in core
+
+    resolve = _vba_proc(history, "Private Sub ResolveHistory(", "\nEnd Sub")
+    assert "SetCodeText history, i, resolved" in resolve
+    assert 'SetCell history, i, "Code"' not in resolve
+
+    write = _vba_proc(history, "Private Sub WriteHistoryRow(", "\nEnd Sub")
+    assert "SetCodeText HistoryTable(), lr.Index, code" in write
+
+    apply = _vba_proc(history, "Private Function ApplyMappingList()", "\nEnd Function")
+    assert "SetCodeText mapTable, i, ChoiceText(code)" in apply
+    assert 'SetCell mapTable, i, "Code"' not in apply
 
 
 def test_coding_code_column_is_text_with_a_chart_dropdown(workbook):

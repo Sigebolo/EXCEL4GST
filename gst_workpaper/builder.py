@@ -726,6 +726,9 @@ def _memory_sheet(wb: Workbook) -> None:
         ws.cell(row=header_row + 1, column=c).fill = PAPER_FILL
     ws.cell(row=header_row + 1, column=2).number_format = MONEY
     _add_table(ws, T_MEMORY, f"A{header_row}:I{header_row + 1}", style="TableStyleLight9")
+    code_col = MEMORY_COLS.index("Code") + 1
+    for row in range(header_row + 1, header_row + 5001):
+        ws.cell(row=row, column=code_col).number_format = "@"
     ws.freeze_panes = f"A{header_row + 1}"
 
 
@@ -752,6 +755,9 @@ def _history_sheet(wb: Workbook) -> None:
     for c in range(1, len(HISTORY_COLS) + 1):
         ws.cell(row=header_row + 1, column=c).fill = PAPER_FILL
     _add_table(ws, T_HISTORY, f"A{header_row}:I{header_row + 1}", style="TableStyleLight9")
+    history_code_col = HISTORY_COLS.index("Code") + 1
+    for row in range(header_row + 1, header_row + 5001):
+        ws.cell(row=row, column=history_code_col).number_format = "@"
 
     layout_dv = DataValidation(
         type="list", formula1='"Vertical,Horizontal,Skip"', allow_blank=True

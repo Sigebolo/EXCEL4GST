@@ -543,7 +543,12 @@ Private Function LoadMemoryFrom(ByVal path As String) As String
                 arr(r, c + 1) = item(c)
             Next c
         Next r
-        lo.DataBodyRange.Value = arr
+        ' A code is an identifier: keep the Code column text so CSV codes like
+        ' 0100 are written back with their leading zero, not as the number 100.
+        With lo.DataBodyRange
+            .Columns(ColIdx(lo, "Code")).NumberFormat = "@"
+            .Value = arr
+        End With
     End If
 
     LoadMemoryFrom = entries.Count & " remembered code(s) loaded from " & fso.GetFileName(path) & "."
@@ -634,7 +639,7 @@ Private Function RememberCore(ByVal memo As String, ByVal amount As Variant, _
                     If StrComp(CellText(lo, i, "Workpaper"), job, vbTextCompare) = 0 Then
                         If UCase$(CellText(lo, i, "Source")) <> "HISTORY" Then
                             ' The accountant changed their mind inside the same job: replace it.
-                            SetCell lo, i, "Code", code
+                            SetCodeText lo, i, code
                             SetCell lo, i, "Trust", trust
                             SetCell lo, i, "Source", source
                             SetCell lo, i, "Last Seen", Format$(Date, "yyyy-mm-dd")
@@ -662,7 +667,7 @@ Private Function RememberCore(ByVal memo As String, ByVal amount As Variant, _
     Else
         SetCell lo, idx, "Amount", amount
     End If
-    SetCell lo, idx, "Code", code
+    SetCodeText lo, idx, code
     SetCell lo, idx, "Uses", 1
     SetCell lo, idx, "Trust", trust
     SetCell lo, idx, "Source", source

@@ -166,3 +166,43 @@ def import_rows(rows, existing_keys=()):
             seen.add(fingerprint)
 
     return ImportResult(tuple(accepted), duplicates)
+
+
+def csv_line(values):
+    """Reference model of modGSTW_Learn.CsvLine: quote only when needed."""
+    def field(value):
+        text = str(value)
+        if any(ch in text for ch in ',"\r\n'):
+            return '"' + text.replace('"', '""') + '"'
+        return text
+
+    return ",".join(field(value) for value in values)
+
+
+def parse_csv_line(line):
+    """Reference model of modGSTW_Learn.ParseCsvLine: keep every field a string."""
+    fields = []
+    field = []
+    in_quotes = False
+    i = 0
+    while i < len(line):
+        ch = line[i]
+        if in_quotes:
+            if ch == '"':
+                if i + 1 < len(line) and line[i + 1] == '"':
+                    field.append('"')
+                    i += 2
+                    continue
+                in_quotes = False
+            else:
+                field.append(ch)
+        elif ch == '"':
+            in_quotes = True
+        elif ch == ",":
+            fields.append("".join(field))
+            field = []
+        else:
+            field.append(ch)
+        i += 1
+    fields.append("".join(field))
+    return fields
