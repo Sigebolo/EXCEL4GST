@@ -236,6 +236,71 @@ def test_chart_codes_are_unique_and_treatments_are_known(workbook):
     assert set(kinds) <= set(builder.ACCOUNT_TYPES), set(kinds) - set(builder.ACCOUNT_TYPES)
 
 
+def _chart_rows(workbook):
+    """Map each chart account name to its row values, keyed by header."""
+    from openpyxl.utils import column_index_from_string
+
+    ws = workbook[builder.COA]
+    table = ws.tables["tblCOA"]
+    match = re.match(r"([A-Z]+)(\d+):([A-Z]+)(\d+)", table.ref)
+    header_row = int(match.group(2))
+    first = int(match.group(2)) + 1
+    last = int(match.group(4))
+    headers = {c.name: column_index_from_string(letter)
+               for letter, c in zip(_column_letters(table), table.tableColumns)}
+    rows = {}
+    for r in range(first, last + 1):
+        name = ws.cell(row=r, column=headers["Account"]).value
+        if name:
+            rows[name] = {
+                column: ws.cell(row=r, column=index).value
+                for column, index in headers.items()
+            }
+    return headers, rows
+
+
+def test_coa_judgement_is_the_last_column_with_a_blank_or_y_dropdown(workbook):
+    headers, _ = _chart_rows(workbook)
+    assert tuple(headers) == tuple(builder.COA_COLS)
+    assert builder.COA_COLS[-1] == "Judgement"
+    assert workbook[builder.COA]["H3"].value == "Judgement"
+
+    judgement_dv = [
+        dv for dv in workbook[builder.COA].data_validations.dataValidation
+        if dv.type == "list" and (dv.formula1 or "") == '"Y"'
+    ]
+    assert judgement_dv, "COA has no Y/blank dropdown for Judgement"
+    assert judgement_dv[0].allow_blank is True
+
+
+def test_default_judgement_accounts(workbook):
+    _, rows = _chart_rows(workbook)
+
+    assert rows["Insurance"]["GST Treatment"] == "Standard"
+    assert rows["Insurance"]["Judgement"] == "Y"
+
+    life = rows["Life insurance"]
+    assert life["Code"] == "375"
+    assert life["GST Treatment"] == "Exempt"
+    assert life["Judgement"] == "Y"
+
+    for account in ("Entertainment", "Shareholder drawings", "Motor vehicle"):
+        assert rows[account]["Judgement"] == "Y", account
+
+    assert rows["Bank fees"]["Judgement"] in (None, "")
+    assert rows["Sales"]["Judgement"] in (None, "")
+
+
+def test_autocode_reviews_keyword_hits_on_judgement_accounts_only():
+    source = (kit.VBA_DIR / "modGSTW_Rules.bas").read_text(encoding="utf-8")
+    assert "Accountant decides: " in source
+    assert '(business or private?)' in source
+    assert 'If method = "Rule" Then' in source
+    assert 'judgement.Exists(suggestion)' in source
+    assert 'status = "Review"' in source
+    assert 'CellText(coding, i, "Method")' in source
+
+
 def test_every_column_the_macros_name_exists_in_a_table(workbook):
     """The macros address columns by header text; a renamed header fails at runtime."""
     columns = {c.name for ws in workbook.worksheets for t in ws.tables.values()
@@ -320,7 +385,7 @@ def test_replacing_a_long_chart_clears_every_old_row(tmp_path):
         coa=[("100", "Sales", "Income", "Standard", "sale")])
 
     ws = wb[builder.COA]
-    assert ws.tables["tblCOA"].ref.endswith(":G4")
+    assert ws.tables["tblCOA"].ref.endswith(":H4")
     assert ws["A4"].value == "100"
     assert all(ws.cell(row=r, column=1).value is None for r in range(5, 304))
 
