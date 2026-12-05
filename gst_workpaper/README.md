@@ -76,6 +76,12 @@ workpapers rather than inside one workbook.
 | Forget | delete the row on `Memory` (and save by running Learn or Build), or edit/delete the CSV. A `.bak` of the previous file is kept. |
 | Privacy | the file holds payee text and codes only — no amounts beyond the transaction, no bank data, no API key. It stays on the machine. |
 
+**Eat old workpapers** reads coding tables only. A bank paste, a statement paste or a tab
+with nothing to learn becomes one History line that says why. A tab that repeats another
+tab's transactions (a sorted paste, a re-cut summary) is a copy: it is learned once, never
+twice. To overrule a line the scan left out, change its **Layout** on the History sheet
+(`Vertical`, `Horizontal` or `Skip`) and press **Scan again**; a copy stays a copy.
+
 Set **Setup > Learn automatically** to `N` for a workbook that must not teach the shared
 file (for example, a trial run). The file is UTF-8, one header row plus one row per
 remembered code, and is safe to open in Excel for a look.

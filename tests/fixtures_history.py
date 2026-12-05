@@ -150,3 +150,105 @@ def write_fixtures(folder):
     write_horizontal(horizontal)
     write_vertical(vertical)
     return horizontal, vertical
+
+# --- Shape replicas for the scan hardening (R8-R10) ---------------------------
+# Synthetic copies of the sheet shapes a real trial met; no client data.
+
+V8_CODING = (
+    # (date, description, amount, code) - SPARK repeats: three real uses
+    ("2021-03-01", "SPARK NZ BROADBAND", -95.00, "Telephone & internet"),
+    ("2021-03-02", "Z ENERGY 1234 AUCKLAND", -88.40, "Motor vehicle"),
+    ("2021-03-08", "SPARK NZ BROADBAND", -95.00, "Telephone & internet"),
+    ("2021-03-09", "BODY CORP ADMIN", -612.50, "Bodycorp"),
+    ("2021-03-15", "SPARK NZ BROADBAND", -95.00, "Telephone & internet"),
+    ("2021-03-20", "CANCER SOCIETY", -50.00, "Donation"),
+)
+V8_MONTH = (
+    # same payees, other dates: a different month, not a copy
+    ("2021-04-01", "SPARK NZ BROADBAND", -95.00, "Telephone & internet"),
+    ("2021-04-02", "Z ENERGY 1234 AUCKLAND", -70.10, "Motor vehicle"),
+)
+V8_PAYEE_CODING = (
+    ("2021-05-01", "WAREHOUSE STATIONERY", -42.90, "Office expenses"),
+    ("2021-05-02", "MERIDIAN ENERGY", -120.00, "Power"),
+)
+
+
+def _vertical_sheet(ws, rows, title=None):
+    if title:
+        ws.append([title])
+    ws.append(["Date", "Description", "Amount", "Code"])
+    for date, memo, amount, code in rows:
+        ws.append([dt.date.fromisoformat(date), memo, amount, code])
+
+
+def write_v8_shapes(path):
+    """A V8-style workpaper: bank paste, coding table, its copies, a month tab,
+    a payee-coding tab, an account-numbered paste and a title-row sheet."""
+    wb = Workbook()
+    raw = wb.active
+    raw.title = "Raw"
+    raw.append(["Client", None, None, None, "Synthetic Client Ltd"])
+    raw.append([])
+    raw.append(["Date", "Particulars", "PAID", "GST", "Synthetic Client Ltd"])
+    for i, (date, memo, amount, _code) in enumerate(V8_CODING):
+        raw.append([dt.date.fromisoformat(date), memo, -amount, round(-amount * 3 / 23, 2),
+                    1.0 if i == 0 else None])
+
+    _vertical_sheet(wb.create_sheet("Coding&Sorting"), V8_CODING)
+
+    recut = wb.create_sheet("Coding&Sorting (2)")
+    headings = sorted({code for _d, _m, _a, code in V8_CODING})
+    recut.append(["Date", "Paid to", "PAID"] + headings)
+    for date, memo, amount, code in V8_CODING[:4]:
+        line = [dt.date.fromisoformat(date), memo, -amount] + [None] * len(headings)
+        line[3 + headings.index(code)] = -amount
+        recut.append(line)
+
+    sorted_copy = sorted(V8_CODING, key=lambda row: row[1])
+    _vertical_sheet(wb.create_sheet("paste-Sorted"), sorted_copy)
+    _vertical_sheet(wb.create_sheet("202104"), V8_MONTH)
+    _vertical_sheet(wb.create_sheet("Payee coding"), V8_PAYEE_CODING)
+
+    paste = wb.create_sheet("1234-5678")
+    paste.append(["Date", "Details", "PAID", None, "Client"])
+    for date, memo, amount, _code in V8_CODING:
+        paste.append([dt.date.fromisoformat(date), memo, -amount, 1000.0 + amount, None])
+
+    title = wb.create_sheet("GST From IRD")
+    title.append(["Name:", "Synthetic Client Ltd"])
+    title.append(["Period", 1.0, 2.0, 3.0])
+    title.append(["GST", 10.0, 20.0, 30.0])
+    wb.save(path)
+
+
+def write_split_heavy(path):
+    """A real horizontal workpaper where most rows are split across accounts."""
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Coding"
+    ws.append(["Date", "Paid to", "Motor vehicle", "Drawing", "Total"])
+    day = dt.date(2021, 3, 1)
+    for i in range(6):
+        ws.append([day + dt.timedelta(days=i), f"MIXED VENDOR {i}", 30.0, 20.0, 50.0])
+    for i in range(4):
+        ws.append([day + dt.timedelta(days=10 + i), f"FUEL STOP {i}", 60.0, None, 60.0])
+    wb.save(path)
+
+
+def write_undated_copies(path, partial=False):
+    """Two coding tabs without a Date column; the second repeats the first."""
+    wb = Workbook()
+    first = wb.active
+    first.title = "Coding"
+    first.append(["Description", "Code"])
+    for memo, code in (("SPARK NZ", "Telephone & internet"), ("SPARK NZ", "Telephone & internet"),
+                       ("BODY CORP ADMIN", "Bodycorp")):
+        first.append([memo, code])
+    second = wb.create_sheet("Coding copy")
+    second.append(["Description", "Code"])
+    second.append(["SPARK NZ", "Telephone & internet"])
+    second.append(["BODY CORP ADMIN", "Bodycorp"])
+    if partial:
+        second.append(["NEW VENDOR LTD", "Bodycorp"])
+    wb.save(path)

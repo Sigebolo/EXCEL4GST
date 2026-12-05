@@ -234,3 +234,170 @@ def test_vba_vocabulary_matches_the_reference_model():
         set(reference.BOOKKEEPING_HEADING_WORDS)
     assert _vba_list_words(source, "Private Function IsTotalRow(") == \
         set(reference.TOTAL_ROW_WORDS)
+
+
+# --- Scan hardening (R8-R10): content rules, copies, overrides --------------
+
+def _by_sheet(scans):
+    return {scan.sheet: scan for scan in scans}
+
+
+def _row0_reason(scan):
+    reasons = [row.reason for row in scan.rows if row.row == 0]
+    assert len(reasons) == 1, reasons
+    return reasons[0]
+
+
+def _statuses(scan):
+    return [row.status for row in scan.rows]
+
+
+def test_bank_pastes_and_title_rows_are_not_workpaper_tables(tmp_path):
+    path = tmp_path / "v8.xlsx"
+    fixtures.write_v8_shapes(path)
+    sheets = _by_sheet(reference.scan_workbook(path, CHART))
+
+    for name in ("Raw", "1234-5678", "GST From IRD"):
+        assert sheets[name].layout == "Skip", name
+        assert _row0_reason(sheets[name]) == "no workpaper table found", name
+    every_heading = {reference.norm_heading(row.heading)
+                     for scan in sheets.values() for row in scan.rows}
+    assert "PAID" not in every_heading
+
+
+def test_tab_names_never_decide(tmp_path):
+    """Month tabs and a 'Payee coding' tab are read: names carry no rule."""
+    path = tmp_path / "v8.xlsx"
+    fixtures.write_v8_shapes(path)
+    sheets = _by_sheet(reference.scan_workbook(path, CHART))
+
+    assert sheets["202104"].layout == "Vertical"
+    assert _statuses(sheets["202104"]).count("Ready") == 2
+    assert sheets["Payee coding"].layout == "Vertical"
+    assert len([r for r in sheets["Payee coding"].rows if r.status == "Needs mapping"]) == 2
+    source = VBA_HISTORY.read_text(encoding="utf-8")
+    assert "TriageByName" not in source
+
+
+def test_copies_on_other_sheets_are_learned_once(tmp_path):
+    path = tmp_path / "v8.xlsx"
+    fixtures.write_v8_shapes(path)
+    scans = reference.scan_workbook(path, CHART)
+    sheets = _by_sheet(scans)
+
+    coding = sheets["Coding&Sorting"]
+    assert coding.layout == "Vertical"
+    assert len([r for r in coding.rows if r.status in ("Ready", "Needs mapping")]) == 6
+    # A repeat inside one sheet is evidence: SPARK keeps three rows.
+    assert [r.payee for r in coding.rows].count("SPARK NZ BROADBAND") == 3
+
+    assert _row0_reason(sheets["paste-Sorted"]) == reference.copy_reason("Coding&Sorting", 6)
+    assert len(sheets["paste-Sorted"].rows) == 1
+    # A horizontal re-cut of the vertical table is a copy too.
+    assert _row0_reason(sheets["Coding&Sorting (2)"]) == reference.copy_reason("Coding&Sorting", 4)
+
+    uses = reference.learn_uses(scans)
+    assert uses[("SPARKNZBROADBAND", "450")] == 3 + 1      # coding tab + April tab
+    alone = reference.learn_uses([coding, sheets["202104"]])
+    assert uses == alone
+
+
+def test_same_payees_on_other_dates_are_not_copies(tmp_path):
+    path = tmp_path / "v8.xlsx"
+    fixtures.write_v8_shapes(path)
+    month = _by_sheet(reference.scan_workbook(path, CHART))["202104"]
+    assert not any(row.row == 0 for row in month.rows)
+
+
+def test_undated_copies_use_occurrence_counts(tmp_path):
+    full = tmp_path / "full.xlsx"
+    fixtures.write_undated_copies(full)
+    sheets = _by_sheet(reference.scan_workbook(full, CHART))
+    assert _row0_reason(sheets["Coding copy"]) == reference.copy_reason("Coding", 2)
+    assert len([r for r in sheets["Coding"].rows if r.status == "Ready"]) == 2
+
+    partial = tmp_path / "partial.xlsx"
+    fixtures.write_undated_copies(partial, partial=True)
+    copy = _by_sheet(reference.scan_workbook(partial, CHART))["Coding copy"]
+    assert copy.layout == "Vertical"
+    assert [r.payee for r in copy.rows if r.status != "Skipped"] == ["NEW VENDOR LTD"]
+    assert _row0_reason(copy) == reference.partial_copy_reason("Coding", 2)
+
+
+def test_split_heavy_horizontal_sheet_keeps_its_candidates(tmp_path):
+    path = tmp_path / "split.xlsx"
+    fixtures.write_split_heavy(path)
+    scan = _single(path)
+    assert scan.layout == "Horizontal"
+    assert _statuses(scan).count("Split row") == 6
+    assert _statuses(scan).count("Ready") == 4
+
+
+def test_a_sheet_with_nothing_to_learn_is_one_row(tmp_path):
+    rows = [["Date", "Paid to", "Motor vehicle", "Drawing"]]
+    rows += [[None, f"MIXED {i}", 1.0, 2.0] for i in range(5)]
+    scan = reference.scan_sheet(rows, "f.xlsx", "Mixed", CHART)
+    assert scan.layout == "Skip"
+    assert _row0_reason(scan) == "no learnable rows: 5 split, 0 skipped"
+
+    forced = reference.scan_sheet(rows, "f.xlsx", "Mixed", CHART, override="Horizontal")
+    assert _statuses(forced).count("Split row") == 5
+
+
+def test_row0_layout_override_reads_a_skipped_sheet(tmp_path):
+    path = tmp_path / "v8.xlsx"
+    fixtures.write_v8_shapes(path)
+    first = reference.scan_workbook(path, CHART)
+    history = [row for scan in first for row in scan.rows]
+
+    raw_row = next(r for r in history if r.sheet == "Raw" and r.row == 0)
+    copy_row = next(r for r in history if r.sheet == "paste-Sorted" and r.row == 0)
+    assert reference.layout_overrides(history).get(("V8.XLSX", "RAW")) is None
+    edited = [r._replace(layout="Horizontal") if r is raw_row else
+              r._replace(layout="Vertical") if r is copy_row else r for r in history]
+    overrides = reference.layout_overrides(edited)
+    assert overrides[("V8.XLSX", "RAW")] == "Horizontal"
+
+    sheets = _by_sheet(reference.scan_workbook(path, CHART, overrides=overrides))
+    assert sheets["Raw"].layout == "Horizontal"
+    assert any(r.status in ("Ready", "Needs mapping") for r in sheets["Raw"].rows)
+    # Forcing a layout never turns a copy back into evidence.
+    assert _row0_reason(sheets["paste-Sorted"]) == reference.copy_reason("Coding&Sorting", 6)
+
+
+def test_accountant_skip_survives_the_next_scan(tmp_path):
+    path = tmp_path / "v8.xlsx"
+    fixtures.write_v8_shapes(path)
+    scans = reference.scan_workbook(path, CHART, overrides={("V8.XLSX", "202104"): "Skip"})
+    history = [row for scan in scans for row in scan.rows]
+    assert reference.layout_overrides(history)[("V8.XLSX", "202104")] == "Skip"
+
+
+def test_vba_mirrors_the_hardening_rules():
+    source = VBA_HISTORY.read_text(encoding="utf-8")
+    for name in ("Private Sub DropCopies(", "Private Function DateKey(",
+                 "Private Function FirstPayeeRow(", "Private Sub CollapseIfNothingToLearn(",
+                 "Private Function IsAccountHeading("):
+        assert name in source, name
+    assert '"no learnable rows: "' in source
+    assert '"copy of "' in source
+    assert ACCOUNTANT_SKIP_VBA in source
+    # Nothing scan-time survives into Finish: no fold/replay state.
+    for gone in ("dupCounts", "FoldedFor", "seenKeys", "triagedList"):
+        assert gone not in source, gone
+    assert "LeftOutText(stats)" in _vba_proc(source, "Private Function FinishText(")
+    overrides = _vba_proc(source, "Private Function LayoutOverrides(")
+    assert '"Row"' in overrides and "ACCOUNTANT_SKIP" in overrides
+
+
+ACCOUNTANT_SKIP_VBA = 'ACCOUNTANT_SKIP As String = "skipped by the accountant"'
+
+
+def test_accountant_can_undo_their_own_skip(tmp_path):
+    path = tmp_path / "v8.xlsx"
+    fixtures.write_v8_shapes(path)
+    key = ("V8.XLSX", "202104")
+    scans = reference.scan_workbook(path, CHART, overrides={key: "Skip"})
+    history = [r._replace(layout="Vertical") if r.sheet == "202104" else r
+               for scan in scans for r in scan.rows]
+    assert reference.layout_overrides(history)[key] == "Vertical"

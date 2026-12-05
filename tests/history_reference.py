@@ -13,7 +13,12 @@ It mirrors:
   * the payee column and the bookkeeping columns that are not accounts
     (R2.5, R3.3);
   * total rows, split rows, blank payees/codes and text amounts (R3.4-R3.6);
-  * heading normalisation and exact chart / header-map resolution (R4.1).
+  * heading normalisation and exact chart / header-map resolution (R4.1);
+  * bank-side and blank headings are never account columns, and horizontal
+    needs two named account columns with numbers (R8.1-R8.3);
+  * a sheet with nothing to learn collapses to one row (R8.4);
+  * a row copied from another sheet of the same file is not learned twice
+    (R9), and the accountant's Row-0 Layout override (R10.1).
 
 Values are read the way ``Value2`` reads them: a number stays a number even
 when the column is too narrow to display it, and a text amount stays text.
@@ -39,7 +44,14 @@ BOOKKEEPING_HEADING_WORDS = (
     "DATE", "REF", "REFERENCE", "AMOUNT", "TOTAL", "TOTALS",
     "BANK", "BALANCE", "GST", "NET", "GROSS", "MONTH", "NOTES",
     "COMMENT", "TYPE", "TRANTYPE",
+    # Bank-side columns of a statement paste: the money moved, not the account
+    # it was coded to (R8.1).
+    "PAID", "RECEIVED", "DEBIT", "DEBITS", "CREDIT", "CREDITS",
+    "WITHDRAWAL", "WITHDRAWALS", "DEPOSIT", "DEPOSITS", "MONEYIN", "MONEYOUT",
 )
+DATE_HEADING = "DATE"
+CANDIDATE_STATUSES = ("Ready", "Needs mapping", "Ignored")
+ACCOUNTANT_SKIP = "skipped by the accountant"
 TOTAL_ROW_WORDS = (
     "TOTAL", "SUBTOTAL", "GRANDTOTAL", "BALANCEBF", "BROUGHTFORWARD",
     "合计", "小计",
@@ -49,7 +61,10 @@ CODE_IGNORE = "IGNORE"
 HistoryRow = namedtuple(
     "HistoryRow", "file sheet row layout payee heading code status reason"
 )
-SheetScan = namedtuple("SheetScan", "file sheet layout header_row rows")
+# ``dates`` maps a History row number to its date key ("" when the sheet has
+# no Date column). It is scan-time only, never written to the History table.
+SheetScan = namedtuple("SheetScan", "file sheet layout header_row rows dates",
+                       defaults=(None,))
 
 
 def _is_heading_char(code):
@@ -110,6 +125,12 @@ def is_bookkeeping_heading(text):
     return _in_words(text, BOOKKEEPING_HEADING_WORDS)
 
 
+def is_account_heading(text):
+    """A column can hold an account only under a non-blank, non-bookkeeping
+    heading (R8.1, R8.2)."""
+    return bool(norm_heading(text)) and not is_bookkeeping_heading(text)
+
+
 def is_total_row(values, row, last_col):
     """Mirror IsTotalRow: only the first four cells are checked."""
     for column in range(1, min(last_col, TOTAL_CHECK_COLUMNS) + 1):
@@ -124,11 +145,37 @@ def _numeric_columns_below(values, header_row, payee_col, last_row, last_col):
     for column in range(1, last_col + 1):
         if column == payee_col:
             continue
+        if not is_account_heading(_text(_cell(values, header_row, column))):
+            continue
         for row in range(header_row + 1, bottom + 1):
             if is_number_value(_cell(values, row, column)):
                 found += 1
                 break
     return found
+
+
+def first_payee_row(values, first_row, last_row, last_col):
+    """The first row in the first 30 with a payee heading: the header row a
+    forced layout reads from when detection found none (R10.1)."""
+    bottom = min(first_row + HEADER_SCAN_ROWS - 1, last_row)
+    for row in range(first_row, bottom + 1):
+        for column in range(1, last_col + 1):
+            if is_payee_heading(_text(_cell(values, row, column))):
+                return row
+    return 0
+
+
+def date_key(value):
+    """Mirror DateKey: Value2 serial day for dates and numbers, else text."""
+    import datetime as _dt
+
+    if isinstance(value, _dt.datetime):
+        value = value.date()
+    if isinstance(value, _dt.date):
+        return str((value - _dt.date(1899, 12, 30)).days)
+    if is_number_value(value):
+        return str(int(value // 1))
+    return norm_heading(value)
 
 
 def detect_layout(values, first_row, last_row, last_col):
@@ -261,7 +308,7 @@ def _read_horizontal(values, file_label, sheet_name, header_row, last_row,
         for column in range(1, last_col + 1):
             if column == payee_col:
                 continue
-            if is_bookkeeping_heading(headings[column]):
+            if not is_account_heading(headings[column]):
                 continue
             value = _cell(values, row, column)
             if is_number_value(value):
@@ -289,25 +336,70 @@ def _read_horizontal(values, file_label, sheet_name, header_row, last_row,
     return rows
 
 
-def scan_sheet(values, file_label, sheet_name, chart, header_map=None):
-    """Scan one sheet given its cell-value matrix (row 1 first, 1-based access)."""
+def _date_column(values, header_row, last_col):
+    return _find_column(values, header_row, last_col,
+                        lambda text: norm_heading(text) == DATE_HEADING)
+
+
+def _dates(values, header_row, last_col, rows):
+    column = _date_column(values, header_row, last_col)
+    if column == 0:
+        return {}
+    return {row.row: date_key(_cell(values, row.row, column))
+            for row in rows if row.status in CANDIDATE_STATUSES}
+
+
+def no_learnable_reason(rows):
+    """R8.4: one line that says what the sheet held instead of every row."""
+    splits = sum(1 for row in rows if row.status == "Split row")
+    skipped = len(rows) - splits
+    return f"no learnable rows: {splits} split, {skipped} skipped"
+
+
+def _collapse_if_nothing_to_learn(file_label, sheet_name, rows):
+    if len(rows) <= 1:
+        return rows
+    if any(row.status in CANDIDATE_STATUSES for row in rows):
+        return rows
+    return [_skip_row(file_label, sheet_name, 0, "Skip", no_learnable_reason(rows))]
+
+
+def _no_table(file_label, sheet_name, reason="no workpaper table found"):
+    return SheetScan(file_label, sheet_name, "Skip", 0,
+                     [_skip_row(file_label, sheet_name, 0, "Skip", reason)], {})
+
+
+def scan_sheet(values, file_label, sheet_name, chart, header_map=None,
+               override=""):
+    """Scan one sheet given its cell-value matrix (row 1 first, 1-based access).
+
+    ``override`` is the accountant's Layout for this sheet ("Vertical",
+    "Horizontal", "Skip" or ""), as LayoutOverrides reads it (R2.6, R10.1).
+    """
+    forced = (override or "").upper()
     last_row = len(values)
     last_col = max((len(line) for line in values), default=0)
     if last_row < 2 or last_col < 2:
-        return SheetScan(
-            file_label, sheet_name, "Skip", 0,
-            [_skip_row(file_label, sheet_name, 0, "Skip",
-                       "no workpaper table found")],
-        )
+        return _no_table(file_label, sheet_name)
 
     last_col = min(last_col, MAX_COLUMNS)
     layout, header_row = detect_layout(values, 1, last_row, last_col)
+    if header_row == 0 and forced in ("VERTICAL", "HORIZONTAL"):
+        header_row = first_payee_row(values, 1, last_row, last_col)
+        if header_row == 0:
+            return _no_table(file_label, sheet_name,
+                             "no payee heading in the first 30 rows - Layout cannot be forced")
     if header_row == 0:
-        return SheetScan(
-            file_label, sheet_name, "Skip", 0,
-            [_skip_row(file_label, sheet_name, 0, "Skip",
-                       "no workpaper table found")],
-        )
+        return _no_table(file_label, sheet_name)
+
+    if forced == "SKIP":
+        return SheetScan(file_label, sheet_name, "Skip", header_row,
+                         [_skip_row(file_label, sheet_name, 0, "Skip",
+                                    ACCOUNTANT_SKIP)], {})
+    if forced == "VERTICAL":
+        layout = "Vertical"
+    elif forced == "HORIZONTAL":
+        layout = "Horizontal"
 
     if layout == "Vertical":
         rows = _read_vertical(values, file_label, sheet_name, header_row,
@@ -315,16 +407,135 @@ def scan_sheet(values, file_label, sheet_name, chart, header_map=None):
     else:
         rows = _read_horizontal(values, file_label, sheet_name, header_row,
                                 last_row, last_col, chart, header_map)
-    return SheetScan(file_label, sheet_name, layout, header_row, rows)
+    if forced not in ("VERTICAL", "HORIZONTAL"):
+        collapsed = _collapse_if_nothing_to_learn(file_label, sheet_name, rows)
+        if collapsed is not rows:
+            return SheetScan(file_label, sheet_name, "Skip", header_row, collapsed, {})
+    return SheetScan(file_label, sheet_name, layout, header_row, rows,
+                     _dates(values, header_row, last_col, rows))
 
 
-def scan_workbook(path, chart, header_map=None):
+# --- Copies (R9) -------------------------------------------------------------
+
+def _copy_base(row):
+    """Payee + code-or-heading: what a copy repeats whatever its layout."""
+    return norm_heading(row.payee) + "|" + (row.code or norm_heading(row.heading))
+
+
+def _candidates(scan):
+    return [row for row in scan.rows if row.status in CANDIDATE_STATUSES]
+
+
+def _is_dated(scan):
+    return any(scan.dates.get(row.row) for row in _candidates(scan)) if scan.dates else False
+
+
+def _tally(scan, dated):
+    counts = {}
+    for row in _candidates(scan):
+        key = _copy_base(row)
+        if dated:
+            key += "|" + scan.dates.get(row.row, "")
+        counts[key] = counts.get(key, 0) + 1
+    return counts
+
+
+def copy_reason(source, count):
+    return f"copy of {source} ({count} rows)"
+
+
+def partial_copy_reason(source, count):
+    return f"{count} row(s) already on {source}"
+
+
+def drop_copies(scans):
+    """Per file: a candidate row already on a higher-ranked sheet is a copy.
+
+    Sheets rank by candidate count, then tab order. A row is the n-th
+    occurrence of its identity on its sheet; it is a copy of sheet A when A
+    holds at least n of that identity. The identity is payee + code-or-heading,
+    plus the date when both sheets have a Date column (R9.1, R9.2).
+    """
+    order = sorted(range(len(scans)), key=lambda i: (-len(_candidates(scans[i])), i))
+    ranked = []
+    tallies = {}
+    result = list(scans)
+    for index in order:
+        scan = scans[index]
+        cands = _candidates(scan)
+        if not cands or not ranked:
+            ranked.append(scan)
+            continue
+        dated = _is_dated(scan)
+        seen_u, seen_d, copies, by_source = {}, {}, set(), {}
+        for row in cands:
+            base = _copy_base(row)
+            seen_u[base] = seen_u.get(base, 0) + 1
+            dkey = base + "|" + scan.dates.get(row.row, "") if dated else ""
+            if dated:
+                seen_d[dkey] = seen_d.get(dkey, 0) + 1
+            for other in ranked:
+                both = dated and _is_dated(other)
+                if (other.sheet, both) not in tallies:
+                    tallies[(other.sheet, both)] = _tally(other, both)
+                tally = tallies[(other.sheet, both)]
+                key, n = (dkey, seen_d[dkey]) if both else (base, seen_u[base])
+                if tally.get(key, 0) >= n:
+                    copies.add(row.row)
+                    by_source[other.sheet] = by_source.get(other.sheet, 0) + 1
+                    break
+        ranked.append(scan)
+        if not copies:
+            continue
+        source = max(by_source, key=lambda name: by_source[name])
+        if len(copies) == len(cands):
+            result[index] = SheetScan(scan.file, scan.sheet, "Skip", scan.header_row,
+                                      [_skip_row(scan.file, scan.sheet, 0, "Skip",
+                                                 copy_reason(source, len(copies)))], {})
+        else:
+            kept = [row for row in scan.rows
+                    if not (row.status in CANDIDATE_STATUSES and row.row in copies)]
+            kept.append(_skip_row(scan.file, scan.sheet, 0, scan.layout,
+                                  partial_copy_reason(source, len(copies))))
+            result[index] = scan._replace(rows=kept)
+    return result
+
+
+def learn_uses(scans):
+    """Uses per (payee key, code) after Finish: one per learned History row (R5.3)."""
+    uses = {}
+    for scan in scans:
+        for row in scan.rows:
+            if row.status == "Ready":
+                key = (norm_heading(row.payee), row.code)
+                uses[key] = uses.get(key, 0) + 1
+    return uses
+
+
+def layout_overrides(history_rows):
+    """Mirror LayoutOverrides: read-sheet layouts, plus a Row-0 Skipped row the
+    accountant changed from Skip to Vertical/Horizontal (R2.6, R10.1)."""
+    overrides = {}
+    for row in history_rows:
+        key = (row.file.upper(), row.sheet.upper())
+        if row.status != "Skipped":
+            if row.layout:
+                overrides[key] = row.layout
+        elif row.row == 0 and row.layout.upper() in ("VERTICAL", "HORIZONTAL"):
+            overrides[key] = row.layout
+        elif row.reason == ACCOUNTANT_SKIP:
+            overrides[key] = "Skip"
+    return overrides
+
+
+def scan_workbook(path, chart, header_map=None, overrides=None):
     """Read a workbook with openpyxl and scan every sheet, like ScanFile."""
     import os
 
     from openpyxl import load_workbook
 
     file_label = os.path.basename(str(path))
+    overrides = overrides or {}
     wb = load_workbook(str(path), data_only=True)
     try:
         scans = []
@@ -337,7 +548,9 @@ def scan_workbook(path, chart, header_map=None):
                     min_row=1, max_row=last_row, min_col=1, max_col=last_col
                 ):
                     values.append([cell.value for cell in row])
-            scans.append(scan_sheet(values, file_label, ws.title, chart, header_map))
-        return scans
+            override = overrides.get((file_label.upper(), ws.title.upper()), "")
+            scans.append(scan_sheet(values, file_label, ws.title, chart, header_map,
+                                    override))
+        return drop_copies(scans)
     finally:
         wb.close()
