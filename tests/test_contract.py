@@ -554,7 +554,7 @@ def test_memory_and_history_code_columns_are_text(workbook):
         assert ws.cell(row=header_row + 500, column=code_col).number_format == "@", sheet_name
 
     # HeaderMap[Code] already holds chart codes, so it stays text too.
-    map_col = 11 + builder.HEADERMAP_COLS.index("Code")
+    map_col = 12 + builder.HEADERMAP_COLS.index("Code")
     assert workbook[builder.HISTORY].cell(row=9, column=map_col).number_format == "@"
 
 
@@ -1168,6 +1168,7 @@ def test_history_tables_carry_their_contract_columns(workbook):
     assert [c.name for c in header_map.tableColumns] == list(builder.HEADERMAP_COLS)
     assert builder.HISTORY_COLS == (
         "File", "Sheet", "Row", "Layout", "Payee", "Heading", "Code", "Status", "Reason",
+        "File Hash",
     )
     assert builder.HEADERMAP_COLS == (
         "Heading", "Rows", "Samples", "Code", "Status", "New Type", "New GST",
@@ -1197,7 +1198,7 @@ def test_history_dropdowns_and_green_code_input(workbook):
     assert builder.HEADER_MAP_CODES in workbook.defined_names
 
     # Green input fill on Code only, not on the other mapping columns.
-    map_start = 11
+    map_start = 12
     code_col = map_start + builder.HEADERMAP_COLS.index("Code")
     heading_col = map_start + builder.HEADERMAP_COLS.index("Heading")
     code_cell = ws.cell(row=9, column=code_col)
@@ -1231,7 +1232,7 @@ def test_history_layout_dropdown_is_limited_to_the_layout_column(workbook):
 
 def test_history_new_type_and_gst_dropdowns_offer_exact_lists(workbook):
     ws = workbook[builder.HISTORY]
-    map_start = 11
+    map_start = 12
     type_col = map_start + builder.HEADERMAP_COLS.index("New Type")
     gst_col = map_start + builder.HEADERMAP_COLS.index("New GST")
     header_row = _table_header_row(ws.tables[builder.T_HEADERMAP])

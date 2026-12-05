@@ -682,3 +682,179 @@ def test_csv_source_is_scanned_with_the_excel_tab_name(tmp_path):
     assert len(scan.sheet) == 31
     assert scan.layout == "Skip"
     assert _row0_reason(scan) == reference.BANK_STATEMENT_REASON
+
+
+# --- File identity (R11) ----------------------------------------------------
+
+def _audit(name, token, path):
+    return {"Action": "History file",
+            "Detail": reference.audit_detail(name, token, path)}
+
+
+def _finish(files, audit):
+    """Mimic FinishHistory on (path, scans) pairs: learn a file whose verdict
+    does not suppress it, then record its Audit row. Returns (Uses, Audit)."""
+    uses = {}
+    new_audit = list(audit)
+    for path, scans in files:
+        label = Path(path).name
+        token = scans[0].rows[0].file_hash if scans and scans[0].rows else ""
+        verdict = reference.import_verdict(label, token, str(path), new_audit)
+        if verdict in ("identity", "changed", "name-only"):
+            continue
+        for key, count in reference.learn_uses(scans).items():
+            uses[key] = uses.get(key, 0) + count
+        new_audit.append(_audit(label, token, str(path)))
+    return uses, new_audit
+
+
+def test_file_identity_uses_the_standard_crc32_and_a_fixed_token(tmp_path):
+    path = tmp_path / "vector.bin"
+    path.write_bytes(b"123456789")
+    assert reference.file_identity(path) == "id=crc32:CBF43926:9"
+
+    empty = tmp_path / "empty.bin"
+    empty.write_bytes(b"")
+    assert reference.file_identity(empty) == "id=crc32:00000000:0"
+
+    # R11.9: unreadable bytes fall back to an empty token, never an exception.
+    assert reference.file_identity(tmp_path / "missing.bin") == ""
+
+
+def test_import_verdict_classifies_each_case():
+    t1 = "id=crc32:11111111:10"
+    t2 = "id=crc32:22222222:10"
+    row = _audit("old.xlsx", t1, "C:\\A\\old.xlsx")
+
+    # R11.3: a copy under a new name is already imported by identity.
+    assert reference.import_verdict("new.xlsx", t1, "C:\\B\\new.xlsx", [row]) == "identity"
+    # R11.4: same path, different token, paths compare case-insensitively.
+    assert reference.import_verdict("old.xlsx", t2, "c:\\a\\OLD.XLSX", [row]) == "changed"
+    # R11.5: same name, different token and path.
+    assert reference.import_verdict("old.xlsx", t2, "C:\\B\\old.xlsx", [row]) == "same-name"
+    # R11.6: a legacy row with no token.
+    legacy = _audit("old.xlsx", "", "")
+    assert reference.import_verdict("old.xlsx", t2, "C:\\B\\old.xlsx", [legacy]) == "name-only"
+    # Nothing matches.
+    assert reference.import_verdict("other.xlsx", t2, "C:\\B\\other.xlsx", [row]) == "none"
+    assert reference.import_verdict("old.xlsx", t2, "C:\\B\\old.xlsx", []) == "none"
+
+
+def test_import_verdict_follows_the_precedence():
+    """R11.6: identity > changed > name-only > same-name when several rows
+    match one scanned file."""
+    t1 = "id=crc32:11111111:10"
+    t2 = "id=crc32:22222222:10"
+    t3 = "id=crc32:33333333:10"
+    t4 = "id=crc32:44444444:10"
+    identity = _audit("other.xlsx", t1, "C:\\X\\other.xlsx")
+    changed = _audit("f.xlsx", t2, "C:\\A\\f.xlsx")
+    legacy = _audit("f.xlsx", "", "")
+    same = _audit("f.xlsx", t4, "C:\\B\\f.xlsx")
+    rows = [same, legacy, changed, identity]
+
+    assert reference.import_verdict("f.xlsx", t1, "C:\\C\\f.xlsx", rows) == "identity"
+    assert reference.import_verdict("f.xlsx", t3, "C:\\A\\f.xlsx", rows) == "changed"
+    # Drop the changed row: the legacy name-only row wins over same-name.
+    assert reference.import_verdict("f.xlsx", t3, "C:\\C\\f.xlsx", [same, legacy]) == "name-only"
+    # Drop the legacy row too: only the same-name file is left.
+    assert reference.import_verdict("f.xlsx", t3, "C:\\C\\f.xlsx", [same]) == "same-name"
+
+
+def test_i2_same_name_in_two_folders_is_learned_twice(tmp_path):
+    """Acceptance I2: one template name in two folders, different bytes, both
+    learned and Uses grows; a second Finish re-learns neither."""
+    name = "GST WORK SHEET 20240331 MACRO V12.xlsx"
+    first = tmp_path / "2024 04 to 09"
+    second = tmp_path / "2024 10 to 03"
+    first.mkdir()
+    second.mkdir()
+    path_a = first / name
+    path_b = second / name
+    fixtures.write_horizontal(path_a)
+    fixtures.write_vertical(path_b)
+
+    scans_a = reference.scan_workbook(path_a, CHART)
+    scans_b = reference.scan_workbook(path_b, CHART)
+    token_a = scans_a[0].rows[0].file_hash
+    token_b = scans_b[0].rows[0].file_hash
+    assert token_a and token_b and token_a != token_b
+
+    uses_a, audit = _finish([(path_a, scans_a)], [])
+    assert sum(uses_a.values()) > 0
+    assert reference.import_verdict(name, token_b, str(path_b), audit) == "same-name"
+
+    uses_b, audit = _finish([(path_b, scans_b)], audit)
+    assert sum(uses_b.values()) > 0
+    assert len(audit) == 2
+
+    # Scan + Finish again: both are identity matches now, so Uses is unchanged.
+    uses_again, audit_again = _finish([(path_a, scans_a), (path_b, scans_b)], audit)
+    assert uses_again == {}
+    assert audit_again == audit
+    for key, count in uses_a.items():
+        assert count > 0
+
+
+def test_same_path_resaved_is_changed_and_not_relearned(tmp_path):
+    """R11.4: re-saving a file changes its bytes but not its path, so it is
+    reported changed and not learned again."""
+    path = tmp_path / "reports.xlsx"
+    fixtures.write_vertical(path)
+    scans_one = reference.scan_workbook(path, CHART)
+    token_one = scans_one[0].rows[0].file_hash
+    uses_one, audit = _finish([(path, scans_one)], [])
+    assert sum(uses_one.values()) > 0
+
+    wb = load_workbook(path)
+    try:
+        wb.active["C2"] = -96.0          # an accountant re-saved the file
+        wb.save(path)
+    finally:
+        wb.close()
+
+    scans_two = reference.scan_workbook(path, CHART)
+    token_two = scans_two[0].rows[0].file_hash
+    assert token_two != token_one
+    assert reference.import_verdict(path.name, token_two, str(path), audit) == "changed"
+    uses_two, audit_two = _finish([(path, scans_two)], audit)
+    assert uses_two == {}
+    assert audit_two == audit
+
+
+def test_260_character_path_keeps_its_token_in_the_500_char_detail():
+    """R11.2: the token sits before the path, so Detail truncation cannot
+    reach it even at MAX_PATH."""
+    token = "id=crc32:CBF43926:9"
+    long_path = "C:\\" + ("a" * 250) + "\\f.xlsx"
+    assert len(long_path) >= 260
+    detail = reference.audit_detail("f.xlsx", token, long_path,
+                                    "Sheet1 Vertical", 3, 0,
+                                    " | skipped 1 (total row 1)")
+    stored = detail[:500]
+    assert token in stored
+    name, parsed_token, _path = reference.parse_audit_detail(stored)
+    assert name == "f.xlsx"
+    assert parsed_token == token
+
+
+def test_vba_writes_the_three_reimport_summary_lines():
+    source = VBA_HISTORY.read_text(encoding="utf-8")
+    finish = _vba_proc(source, "Private Function FinishText(")
+    assert ("file(s) changed since they were imported - delete their Audit row "
+            "to learn them again.") in finish
+    assert ("file(s) share a name with an earlier import but are different files "
+            "(their codes were learned).") in finish
+    assert ("file(s) matched by name only - an older import; delete its Audit row "
+            "to learn it.") in finish
+
+
+def test_vba_identity_and_open_mode_follow_the_spec():
+    source = VBA_HISTORY.read_text(encoding="utf-8")
+    verdict = _vba_proc(source, "Private Function ImportVerdict(")
+    # R11.3: the token is checked on every row before the name is compared.
+    assert verdict.index("rowToken = token") < verdict.index(
+        "StrComp(Trim$(namePart), fileLabel")
+    identity = _vba_proc(source, "Private Function FileIdentity(")
+    # R11.7: a read-only shared open, before any workbook work.
+    assert "For Binary Access Read Shared" in identity

@@ -76,7 +76,7 @@ TOTAL_ROW_WORDS = (
 CODE_IGNORE = "IGNORE"
 
 HistoryRow = namedtuple(
-    "HistoryRow", "file sheet row layout payee heading code status reason"
+    "HistoryRow", "file sheet row layout payee heading code status reason file_hash"
 )
 # ``dates`` maps a History row number to its date key ("" when the sheet has
 # no Date column). It is scan-time only, never written to the History table.
@@ -271,30 +271,30 @@ def resolve_heading(heading, chart, header_map=None):
 
 
 def _resolved_row(file_label, sheet_name, row_number, layout, payee, heading,
-                  chart, header_map):
+                  chart, header_map, file_hash=""):
     resolved = resolve_heading(heading, chart, header_map)
     if resolved == CODE_IGNORE:
         return HistoryRow(file_label, sheet_name, row_number, layout, payee,
-                          heading, "", "Ignored", "column ignored")
+                          heading, "", "Ignored", "column ignored", file_hash)
     if resolved:
         return HistoryRow(file_label, sheet_name, row_number, layout, payee,
-                          heading, resolved, "Ready", "mapped to " + resolved)
+                          heading, resolved, "Ready", "mapped to " + resolved, file_hash)
     return HistoryRow(file_label, sheet_name, row_number, layout, payee,
-                      heading, "", "Needs mapping", "heading is not in the chart")
+                      heading, "", "Needs mapping", "heading is not in the chart", file_hash)
 
 
-def _skip_row(file_label, sheet_name, row_number, layout, reason):
+def _skip_row(file_label, sheet_name, row_number, layout, reason, file_hash=""):
     return HistoryRow(file_label, sheet_name, row_number, layout, "", "", "",
-                      "Skipped", reason)
+                      "Skipped", reason, file_hash)
 
 
 def _read_vertical(values, file_label, sheet_name, header_row, last_row,
-                   last_col, chart, header_map):
+                   last_col, chart, header_map, file_hash=""):
     code_col = _find_column(values, header_row, last_col, is_code_heading)
     payee_col = _find_column(values, header_row, last_col, is_payee_heading)
     if code_col == 0 or payee_col == 0:
         return [_skip_row(file_label, sheet_name, header_row, "Vertical",
-                          "no payee or code column")]
+                          "no payee or code column", file_hash)]
 
     rows = []
     blank = 0
@@ -304,20 +304,20 @@ def _read_vertical(values, file_label, sheet_name, header_row, last_row,
             blank += 1
         elif is_total_row(values, row, last_col):
             rows.append(_skip_row(file_label, sheet_name, row, "Vertical",
-                                  "total row"))
+                                  "total row", file_hash))
         else:
             code_value = _text(_cell(values, row, code_col))
             if not code_value:
                 rows.append(_skip_row(file_label, sheet_name, row, "Vertical",
-                                      "code is blank"))
+                                      "code is blank", file_hash))
             else:
                 rows.append(_resolved_row(
                     file_label, sheet_name, row, "Vertical", payee, code_value,
-                    chart, header_map,
+                    chart, header_map, file_hash=file_hash,
                 ))
     if blank:
         rows.append(_skip_row(file_label, sheet_name, header_row, "Vertical",
-                              blank_payee_reason(blank)))
+                              blank_payee_reason(blank), file_hash))
     return rows
 
 
@@ -327,11 +327,12 @@ def blank_payee_reason(count):
 
 
 def _read_horizontal(values, file_label, sheet_name, header_row, last_row,
-                     last_col, chart, header_map, bank_side_are_accounts=False):
+                     last_col, chart, header_map, bank_side_are_accounts=False,
+                     file_hash=""):
     payee_col = _find_column(values, header_row, last_col, is_payee_heading)
     if payee_col == 0:
         return [_skip_row(file_label, sheet_name, header_row, "Horizontal",
-                          "no payee column")]
+                          "no payee column", file_hash)]
 
     headings = {
         column: _text(_cell(values, header_row, column))
@@ -347,7 +348,7 @@ def _read_horizontal(values, file_label, sheet_name, header_row, last_row,
             continue
         if is_total_row(values, row, last_col):
             rows.append(_skip_row(file_label, sheet_name, row, "Horizontal",
-                                  "total row"))
+                                  "total row", file_hash))
             continue
 
         numeric_count = 0
@@ -367,20 +368,20 @@ def _read_horizontal(values, file_label, sheet_name, header_row, last_row,
 
         if numeric_count == 0:
             reason = "amount is text" if text_count > 0 else "no amount in an account column"
-            rows.append(_skip_row(file_label, sheet_name, row, "Horizontal", reason))
+            rows.append(_skip_row(file_label, sheet_name, row, "Horizontal", reason, file_hash))
         elif numeric_count > 1:
             rows.append(HistoryRow(
                 file_label, sheet_name, row, "Horizontal", payee, "", "",
-                "Split row", "numbers in 2 or more account columns",
+                "Split row", "numbers in 2 or more account columns", file_hash,
             ))
         else:
             rows.append(_resolved_row(
                 file_label, sheet_name, row, "Horizontal", payee, chosen,
-                chart, header_map,
+                chart, header_map, file_hash=file_hash,
             ))
     if blank:
         rows.append(_skip_row(file_label, sheet_name, header_row, "Horizontal",
-                              blank_payee_reason(blank)))
+                              blank_payee_reason(blank), file_hash))
     return rows
 
 
@@ -404,21 +405,21 @@ def no_learnable_reason(rows):
     return f"no learnable rows: {splits} split, {skipped} skipped"
 
 
-def _collapse_if_nothing_to_learn(file_label, sheet_name, rows):
+def _collapse_if_nothing_to_learn(file_label, sheet_name, rows, file_hash=""):
     if len(rows) <= 1:
         return rows
     if any(row.status in CANDIDATE_STATUSES for row in rows):
         return rows
-    return [_skip_row(file_label, sheet_name, 0, "Skip", no_learnable_reason(rows))]
+    return [_skip_row(file_label, sheet_name, 0, "Skip", no_learnable_reason(rows), file_hash)]
 
 
-def _no_table(file_label, sheet_name, reason="no workpaper table found"):
+def _no_table(file_label, sheet_name, reason="no workpaper table found", file_hash=""):
     return SheetScan(file_label, sheet_name, "Skip", 0,
-                     [_skip_row(file_label, sheet_name, 0, "Skip", reason)], {})
+                     [_skip_row(file_label, sheet_name, 0, "Skip", reason, file_hash)], {})
 
 
 def scan_sheet(values, file_label, sheet_name, chart, header_map=None,
-               override=""):
+               override="", file_hash=""):
     """Scan one sheet given its cell-value matrix (row 1 first, 1-based access).
 
     ``override`` is the accountant's Layout for this sheet ("Vertical",
@@ -428,7 +429,7 @@ def scan_sheet(values, file_label, sheet_name, chart, header_map=None,
     last_row = len(values)
     last_col = max((len(line) for line in values), default=0)
     if last_row < 2 or last_col < 2:
-        return _no_table(file_label, sheet_name)
+        return _no_table(file_label, sheet_name, file_hash=file_hash)
 
     last_col = min(last_col, MAX_COLUMNS)
     # R10.2 (round 2d): the accountant's Skip is written before anything else,
@@ -436,17 +437,17 @@ def scan_sheet(values, file_label, sheet_name, chart, header_map=None,
     # come back as `skipped by the accountant`, not as a scan reason, or the
     # skip would evaporate on the next scan.
     if forced == "SKIP":
-        return _no_table(file_label, sheet_name, ACCOUNTANT_SKIP)
+        return _no_table(file_label, sheet_name, ACCOUNTANT_SKIP, file_hash)
     layout, header_row = detect_layout(values, 1, last_row, last_col)
     if header_row > 0 and not forced and is_bank_statement_row(values, header_row, last_col):
         # R8.6: the header row belongs to a bank statement. A forced layout
         # reads it as today; otherwise one Row-0 line names the override.
-        return _no_table(file_label, sheet_name, BANK_STATEMENT_REASON)
+        return _no_table(file_label, sheet_name, BANK_STATEMENT_REASON, file_hash)
     if header_row == 0 and forced in ("VERTICAL", "HORIZONTAL"):
         header_row = first_payee_row(values, 1, last_row, last_col)
         if header_row == 0:
             return _no_table(file_label, sheet_name,
-                             "no payee heading in the first 30 rows - Layout cannot be forced")
+                             "no payee heading in the first 30 rows - Layout cannot be forced", file_hash)
     if header_row == 0:
         payee_row = first_payee_row(values, 1, last_row, last_col)
         if payee_row > 0 and row_has_bookkeeping_heading(values, payee_row, last_col):
@@ -454,8 +455,8 @@ def scan_sheet(values, file_label, sheet_name, chart, header_map=None,
             # beside it, but no table qualified - only bank-side columns sit
             # next to the payee. A forced layout never reaches this branch:
             # it reads above, or reports that it cannot.
-            return _no_table(file_label, sheet_name, PAYEE_ONLY_REASON)
-        return _no_table(file_label, sheet_name)
+            return _no_table(file_label, sheet_name, PAYEE_ONLY_REASON, file_hash)
+        return _no_table(file_label, sheet_name, file_hash=file_hash)
 
     if forced == "VERTICAL":
         layout = "Vertical"
@@ -467,13 +468,13 @@ def scan_sheet(values, file_label, sheet_name, chart, header_map=None,
     bank_side_are_accounts = (forced == "HORIZONTAL")
     if layout == "Vertical":
         rows = _read_vertical(values, file_label, sheet_name, header_row,
-                              last_row, last_col, chart, header_map)
+                              last_row, last_col, chart, header_map, file_hash=file_hash)
     else:
         rows = _read_horizontal(values, file_label, sheet_name, header_row,
                                 last_row, last_col, chart, header_map,
-                                bank_side_are_accounts)
+                                bank_side_are_accounts, file_hash=file_hash)
     if forced not in ("VERTICAL", "HORIZONTAL"):
-        collapsed = _collapse_if_nothing_to_learn(file_label, sheet_name, rows)
+        collapsed = _collapse_if_nothing_to_learn(file_label, sheet_name, rows, file_hash)
         if collapsed is not rows:
             return SheetScan(file_label, sheet_name, "Skip", header_row, collapsed, {})
     return SheetScan(file_label, sheet_name, layout, header_row, rows,
@@ -555,15 +556,16 @@ def drop_copies(scans):
         if not copies:
             continue
         source = max(by_source, key=lambda name: by_source[name])
+        _fh = scan.rows[0].file_hash if scan.rows else ""
         if len(copies) == len(cands):
             result[index] = SheetScan(scan.file, scan.sheet, "Skip", scan.header_row,
                                       [_skip_row(scan.file, scan.sheet, 0, "Skip",
-                                                 copy_reason(source, len(copies)))], {})
+                                                 copy_reason(source, len(copies)), _fh)], {})
         else:
             kept = [row for row in scan.rows
                     if not (row.status in CANDIDATE_STATUSES and row.row in copies)]
             kept.append(_skip_row(scan.file, scan.sheet, 0, scan.layout,
-                                  partial_copy_reason(source, len(copies))))
+                                  partial_copy_reason(source, len(copies)), _fh))
             result[index] = scan._replace(rows=kept)
     return result
 
@@ -627,6 +629,7 @@ def scan_workbook(path, chart, header_map=None, overrides=None):
 
     file_label = os.path.basename(str(path))
     overrides = overrides or {}
+    token = file_identity(path)
 
     if str(path).lower().endswith(".csv"):
         values = []
@@ -635,7 +638,8 @@ def scan_workbook(path, chart, header_map=None, overrides=None):
                 values.append([_csv_value(cell) for cell in record])
         sheet_name = os.path.splitext(file_label)[0][:31]
         return drop_copies([scan_sheet(values, file_label, sheet_name, chart,
-                                       header_map, _override_for(overrides, file_label, sheet_name))])
+                                       header_map, _override_for(overrides, file_label, sheet_name),
+                                       file_hash=token)])
 
     from openpyxl import load_workbook
 
@@ -654,7 +658,7 @@ def scan_workbook(path, chart, header_map=None, overrides=None):
                 values.pop()                      # LastValueRow: formatted-but-empty rows
             override = _override_for(overrides, file_label, ws.title)
             scans.append(scan_sheet(values, file_label, ws.title, chart, header_map,
-                                    override))
+                                    override, file_hash=token))
         return drop_copies(scans)
     finally:
         wb.close()
@@ -672,3 +676,99 @@ def _csv_value(text):
         return float(text)
     except (TypeError, ValueError):
         return text
+
+
+# --- File identity (R11) ---------------------------------------------------
+
+import os as _os_r11
+import zlib as _zlib_r11
+
+
+def file_identity(path):
+    """CRC-32 (IEEE) + byte length token: ``id=crc32:XXXXXXXX:N``.
+
+    Returns ``""`` when the bytes cannot be read (R11.9).
+    """
+    try:
+        with open(str(path), "rb") as handle:
+            data = handle.read()
+    except (OSError, IOError):
+        return ""
+    crc = _zlib_r11.crc32(data) & 0xFFFFFFFF
+    return "id=crc32:%08X:%d" % (crc, len(data))
+
+
+def _detail_field(detail, field):
+    if not detail:
+        return ""
+    for part in str(detail).split(" | "):
+        if part.startswith(field + "="):
+            return part[len(field) + 1:]
+    return ""
+
+
+def parse_audit_detail(detail):
+    detail = str(detail or "")
+    name = detail.split(" | ", 1)[0] if " | " in detail else detail
+    token = ""
+    path = _detail_field(detail, "path")
+    for part in detail.split(" | "):
+        if part.startswith("id=") and len(part) > 3:
+            token = part
+            break
+    return name, token, path
+
+
+def audit_detail(name, token, full_path, sheets_text="", learned=0, conflicts=0,
+                 skip_text=""):
+    parts = [str(name), str(token), "path=" + str(full_path)]
+    if sheets_text:
+        parts.append(str(sheets_text))
+    parts.append("%d row(s)" % learned)
+    parts.append("%d conflict(s)" % conflicts)
+    if skip_text:
+        parts.append(str(skip_text))
+    return " | ".join(parts)
+
+
+def import_verdict(label, token, full_path, audit_rows):
+    identity = False
+    changed = False
+    name_only = False
+    same_name = False
+
+    for row in (audit_rows or []):
+        if hasattr(row, "get"):
+            action = row.get("Action", row.get("action", ""))
+            detail = row.get("Detail", row.get("detail", ""))
+        else:
+            try:
+                action = getattr(row, "Action", getattr(row, "action", ""))
+                detail = getattr(row, "Detail", getattr(row, "detail", ""))
+            except Exception:
+                action, detail = "", ""
+        if str(action) != "History file":
+            continue
+        name, row_token, row_path = parse_audit_detail(detail)
+        # R11.3: content identity decides first, whatever the name or folder.
+        if token and row_token and row_token == token:
+            identity = True
+        elif str(name).lower() == str(label).lower():
+            # The name-based branches are decided only after identity.
+            if row_token:
+                if row_path and str(row_path).lower() == str(full_path).lower():
+                    changed = True
+                else:
+                    same_name = True
+            else:
+                name_only = True
+
+    if identity:
+        return "identity"
+    if changed:
+        return "changed"
+    if name_only:
+        return "name-only"
+    if same_name:
+        return "same-name"
+    return "none"

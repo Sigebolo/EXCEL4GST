@@ -172,7 +172,7 @@ def _vba_history(book):
 
     return [
         tuple(text(cell) for cell in
-              (row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7], row[8]))
+              (row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7], row[8], row[9]))
         for row in table.DataBodyRange.Value
     ]
 
@@ -322,3 +322,93 @@ def test_parity_scan_overrides_and_summary(parity):
              if "SPARK" in key.upper() and code == "450"]
     assert spark == [3], uses
     assert "Left out: 1 copy sheet(s)" in summary
+
+
+def _run_macro(book, macro, *args):
+    return book.Application.Run("'" + book.Name + "'!" + macro, *args)
+
+
+def _write_ready_vertical(path, rows):
+    """A fully coded vertical sheet: every code is in the chart, so RunScan
+    auto-finishes without asking for a mapping."""
+    import datetime as dt
+
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Coding"
+    ws.append(["Date", "Description", "Amount", "Code"])
+    for date, memo, amount, code in rows:
+        ws.append([dt.date.fromisoformat(date), memo, amount, code])
+    wb.save(path)
+
+
+def _history_uses(book):
+    memory = _table(book, "tblMemory")
+    if memory is None or memory.DataBodyRange is None:
+        return 0
+    heads = [c.Name for c in memory.ListColumns]
+    total = 0
+    for row in memory.DataBodyRange.Value:
+        record = dict(zip(heads, row))
+        if record.get("Source") == "History":
+            total += int(record.get("Uses") or 0)
+    return total
+
+
+def test_file_identity_matches_python_and_is_fast(parity, tmp_path):
+    """R11.1, R11.7, R11.11: the real VBA token equals the Python token on a
+    fixture and on a ~5 MB file, and FileIdentity is timed under 2 s."""
+    import time
+    root, src, uses_src, ref, fx, excel, book = parity
+
+    fixture = src / "history_vertical.xlsx"
+    assert _run_macro(book, "modGSTW_History.FileIdentity", str(fixture)) == \
+        ref.file_identity(fixture)
+
+    big = tmp_path / "big.bin"
+    big.write_bytes(b"A" * (5 * 1024 * 1024))
+    start = time.perf_counter()
+    vba_token = _run_macro(book, "modGSTW_History.FileIdentity", str(big))
+    elapsed = time.perf_counter() - start
+    assert vba_token == ref.file_identity(big)
+    assert elapsed < 2.0, f"FileIdentity on 5 MB took {elapsed:.3f}s"
+    print(f"\nFileIdentity 5 MB: {elapsed:.3f}s", flush=True)
+
+
+def test_i2_two_folders_same_name_learn_both_and_do_not_double_uses(parity, tmp_path):
+    """R11.3-R11.5, R11.10, Acceptance I2: one name in two folders, different
+    bytes, both learned; the summary says the name is shared; a second Finish
+    on the same folder does not double Uses."""
+    root, src, uses_src, ref, fx, excel, book = parity
+    name = "GST WORK SHEET twin fixture.xlsx"
+    first = tmp_path / "i2" / "2024 04 to 09"
+    second = tmp_path / "i2" / "2024 10 to 03"
+    first.mkdir(parents=True)
+    second.mkdir(parents=True)
+    path_a = first / name
+    path_b = second / name
+    _write_ready_vertical(path_a, [("2023-04-03", "TWIN VENDOR ONE", -95.0, "450")])
+    _write_ready_vertical(path_b, [("2023-10-03", "TWIN VENDOR TWO", -88.0, "390")])
+    assert ref.file_identity(path_a) != ref.file_identity(path_b)
+
+    uses_before = _history_uses(book)
+    _run(book, first)
+    after_first = excel.Run("'" + book.Name + "'!modGSTW_UI.TakeSummary")
+    uses_after_first = _history_uses(book)
+    assert uses_after_first > uses_before
+    assert "already imported" not in after_first
+
+    _run(book, second)
+    after_second = excel.Run("'" + book.Name + "'!modGSTW_UI.TakeSummary")
+    uses_after_second = _history_uses(book)
+    assert uses_after_second > uses_after_first          # the second file learned
+    assert "share a name with an earlier import" in after_second
+
+    _run(book, second)                                  # Scan + Finish again
+    after_third = excel.Run("'" + book.Name + "'!modGSTW_UI.TakeSummary")
+    assert _history_uses(book) == uses_after_second      # R11.10: Uses unchanged
+    assert "already imported" in after_third
+    assert "share a name with an earlier import" not in after_third
+    assert "changed since they were imported" not in after_third

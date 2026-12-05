@@ -82,6 +82,12 @@ tab's transactions (a sorted paste, a re-cut summary) is a copy: it is learned o
 twice. To overrule a line the scan left out, change its **Layout** on the History sheet
 (`Vertical`, `Horizontal` or `Skip`) and press **Scan again**; a copy stays a copy.
 
+A workpaper is "already imported" by its **content**, not its file name: the Audit row
+keeps a CRC-32 + byte-length token (`id=crc32:…`) and the full path, so one template name
+in two folders is learned twice, while a file re-saved at the same path is reported as
+changed and skipped. To force a re-import (after editing a file, or to clear a legacy
+name-only row), delete that file's `History file` row on the Audit sheet and scan again.
+
 Set **Setup > Learn automatically** to `N` for a workbook that must not teach the shared
 file (for example, a trial run). The file is UTF-8, one header row plus one row per
 remembered code, and is safe to open in Excel for a look.

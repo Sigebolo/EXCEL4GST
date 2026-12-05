@@ -41,6 +41,14 @@ Private Const ACCOUNTANT_SKIP As String = "skipped by the accountant"
 ' A History row as buffered: the nine table columns, then the date key the
 ' copy pass compares (scan-time only, never written to tblHistory, R9).
 Private Const ITEM_DATE As Long = 9
+Private Const ITEM_HASH As Long = 10
+Private currentFileHash As String
+Private filePaths As Object
+' CRC-32 tables (R11.1, R11.11): built once per Excel session, so the timed
+' FileIdentity call is the byte loop only.
+Private crcTable256(0 To 255) As Long
+Private crcTablePair(0 To 65535) As Long
+Private crcTablesReady As Boolean
 ' R8.6: why a bank statement is left out, and what the accountant sets to read
 ' it anyway. The reference model carries the same string.
 Private Const BANK_STATEMENT_REASON As String = "bank statement columns - set Layout to Vertical to read it"
@@ -269,12 +277,14 @@ Private Function LearnHistory(ByVal stats As Object, ByRef merged As Long, _
 
     For Each key In stats.Keys
         Set stat = stats(CStr(key))
-        If CBool(stat("imported")) Then imported = imported + 1
+        If CBool(stat("identity")) Then imported = imported + 1
     Next key
 End Function
 
 Private Function StatFor(ByVal stats As Object, ByVal fileLabel As String) As Object
     Dim stat As Object
+    Dim fullPath As String
+    Dim token As String
 
     If Not stats.Exists(fileLabel) Then
         Set stat = CreateObject("Scripting.Dictionary")
@@ -282,7 +292,19 @@ Private Function StatFor(ByVal stats As Object, ByVal fileLabel As String) As Ob
         Set stat("skipped") = CreateObject("Scripting.Dictionary")  ' reason -> count
         Set stat("codes") = CreateObject("Scripting.Dictionary")    ' payee key -> codes
         stat("learned") = 0&
-        stat("imported") = HistoryAlreadyImported(fileLabel)
+        fullPath = ""
+        If Not filePaths Is Nothing Then
+            If filePaths.Exists(fileLabel) Then fullPath = CStr(filePaths(fileLabel))
+        End If
+        stat("path") = fullPath
+        token = TokenForFile(fileLabel)
+        stat("token") = token
+        stat("verdict") = ImportVerdict(fileLabel, token, fullPath)
+        ' R11.10: identity, changed and legacy name-only all suppress learning;
+        ' a same-name file is a different file and is learned.
+        stat("imported") = (stat("verdict") = "identity" Or stat("verdict") = "changed" _
+                            Or stat("verdict") = "name-only")
+        stat("identity") = (stat("verdict") = "identity")
         Set stats(fileLabel) = stat
     End If
     Set StatFor = stats(fileLabel)
@@ -331,20 +353,107 @@ End Sub
 ' A file is learned once. The audit row is the record, so a second Finish on
 ' the same folder finds it and leaves the counts alone (R5.5).
 Private Function HistoryAlreadyImported(ByVal fileLabel As String) As Boolean
+    Dim fp As String
+    fp = ""
+    If Not filePaths Is Nothing Then
+        If filePaths.Exists(fileLabel) Then fp = CStr(filePaths(fileLabel))
+    End If
+    HistoryAlreadyImported = (ImportVerdict(fileLabel, TokenForFile(fileLabel), fp) <> "none")
+End Function
+
+Private Function ImportVerdict(ByVal fileLabel As String, ByVal token As String, ByVal fullPath As String) As String
     Dim audit As ListObject
     Dim i As Long
     Dim detail As String
+    Dim namePart As String
+    Dim rowToken As String
+    Dim rowPath As String
+    Dim identity As Boolean
+    Dim changed As Boolean
+    Dim nameOnly As Boolean
+    Dim sameName As Boolean
 
     Set audit = Tbl(T_AUDIT)
-    If audit Is Nothing Then Exit Function
+    If audit Is Nothing Then
+        ImportVerdict = "none"
+        Exit Function
+    End If
 
     For i = 1 To DataRows(audit)
         If CellText(audit, i, "Action") = "History file" Then
             detail = CellText(audit, i, "Detail")
-            If StrComp(Left$(detail, Len(fileLabel) + 2), fileLabel & " |", vbTextCompare) = 0 Then
-                HistoryAlreadyImported = True
-                Exit Function
+            namePart = detail
+            If InStr(detail, " | ") > 0 Then namePart = Left$(detail, InStr(detail, " | ") - 1)
+            rowToken = ""
+            Dim p As Variant
+            For Each p In Split(detail, " | ")
+                If Left$(CStr(p), 3) = "id=" And Len(CStr(p)) > 3 Then
+                    rowToken = CStr(p)
+                    Exit For
+                End If
+            Next p
+            rowPath = ParseDetailField(detail, "path")
+
+            ' R11.3: content identity decides first, whatever the name or
+            ' folder - a file copied under a new name is already imported.
+            If Len(token) > 0 And Len(rowToken) > 0 And rowToken = token Then
+                identity = True
+            ElseIf StrComp(Trim$(namePart), fileLabel, vbTextCompare) = 0 Then
+                ' The name-based branches are decided only after identity.
+                If Len(rowToken) > 0 Then
+                    If Len(rowPath) > 0 And StrComp(rowPath, fullPath, vbTextCompare) = 0 Then
+                        changed = True
+                    Else
+                        sameName = True
+                    End If
+                Else
+                    nameOnly = True
+                End If
             End If
+        End If
+    Next i
+
+    If identity Then
+        ImportVerdict = "identity"
+    ElseIf changed Then
+        ImportVerdict = "changed"
+    ElseIf nameOnly Then
+        ImportVerdict = "name-only"
+    ElseIf sameName Then
+        ImportVerdict = "same-name"
+    Else
+        ImportVerdict = "none"
+    End If
+End Function
+
+Private Function ParseDetailField(ByVal detail As String, ByVal field As String) As String
+    Dim parts() As String
+    Dim p As Variant
+    parts = Split(detail, " | ")
+    For Each p In parts
+        If Left$(CStr(p), Len(field) + 1) = field & "=" Then
+            ParseDetailField = Mid$(CStr(p), Len(field) + 2)
+            Exit Function
+        End If
+    Next p
+End Function
+
+Private Function TokenForFile(ByVal fileLabel As String) As String
+    Dim history As ListObject
+    Dim i As Long
+    Dim ci As Long
+    Set history = Tbl(T_HISTORY)
+    If history Is Nothing Then Exit Function
+    ci = 0
+    Dim c As Long
+    For c = 1 To history.ListColumns.Count
+        If StrComp(history.ListColumns(c).Name, "File Hash", vbTextCompare) = 0 Then ci = c: Exit For
+    Next c
+    If ci = 0 Then Exit Function
+    For i = 1 To DataRows(history)
+        If CellText(history, i, "File") = fileLabel Then
+            TokenForFile = CStr(history.DataBodyRange.Cells(i, ci).Value)
+            Exit Function
         End If
     Next i
 End Function
@@ -354,15 +463,22 @@ End Function
 Private Sub AuditHistory(ByVal stats As Object, ByVal learned As Long, ByVal merged As Long)
     Dim key As Variant
     Dim stat As Object
+    Dim token As String
+    Dim fullPath As String
 
     For Each key In stats.Keys
         Set stat = stats(CStr(key))
         ' The row is also the "this file was already imported" marker, so a
         ' second Finish must not write it again.
         If Not CBool(stat("imported")) Then
-            AuditLog "History file", CStr(key) & " | " & SheetText(stat) & " | " & _
-                     CLng(stat("learned")) & " row(s) | " & ConflictCount(stat) & " conflict(s)" & _
-                     SkipText(stat)
+            token = ""
+            fullPath = ""
+            If stat.Exists("token") Then token = CStr(stat("token"))
+            If stat.Exists("path") Then fullPath = CStr(stat("path"))
+            If Len(token) = 0 Then token = TokenForFile(CStr(key))
+            AuditLog "History file", CStr(key) & " | " & token & " | path=" & fullPath & " | " & _
+                     SheetText(stat) & " | " & CLng(stat("learned")) & " row(s) | " & _
+                     ConflictCount(stat) & " conflict(s)" & SkipText(stat)
         End If
     Next key
 End Sub
@@ -426,6 +542,9 @@ Private Function FinishText(ByVal ready As Long, ByVal learned As Long, ByVal me
     Dim vertical As Long
     Dim horizontal As Long
     Dim conflicts As Long
+    Dim changedFiles As Long
+    Dim sameNameFiles As Long
+    Dim nameOnlyFiles As Long
     Dim out As String
 
     For Each key In stats.Keys
@@ -434,6 +553,13 @@ Private Function FinishText(ByVal ready As Long, ByVal learned As Long, ByVal me
         Set sheets = stat("sheets")
         totalSheets = totalSheets + sheets.Count
         conflicts = conflicts + ConflictCount(stat)
+        If CStr(stat("verdict")) = "changed" Then
+            changedFiles = changedFiles + 1
+        ElseIf CStr(stat("verdict")) = "same-name" Then
+            sameNameFiles = sameNameFiles + 1
+        ElseIf CStr(stat("verdict")) = "name-only" Then
+            nameOnlyFiles = nameOnlyFiles + 1
+        End If
         For Each note In sheets.Keys
             If CStr(sheets(CStr(note))) = "Vertical" Then
                 vertical = vertical + 1
@@ -454,6 +580,15 @@ Private Function FinishText(ByVal ready As Long, ByVal learned As Long, ByVal me
     out = out & "Headings answered on the mapping list: " & hand & vbCrLf
     If imported > 0 Then
         out = out & imported & " file(s) were already imported and were not counted again." & vbCrLf
+    End If
+    If changedFiles > 0 Then
+        out = out & changedFiles & " file(s) changed since they were imported - delete their Audit row to learn them again." & vbCrLf
+    End If
+    If sameNameFiles > 0 Then
+        out = out & sameNameFiles & " file(s) share a name with an earlier import but are different files (their codes were learned)." & vbCrLf
+    End If
+    If nameOnlyFiles > 0 Then
+        out = out & nameOnlyFiles & " file(s) matched by name only - an older import; delete its Audit row to learn it." & vbCrLf
     End If
     out = out & LeftOutText(stats)
     FinishText = out & vbCrLf & "Header map: " & HeaderMapPath() & vbCrLf & "Memory: " & saved
@@ -525,6 +660,7 @@ Private Sub RunScan(ByVal folder As String)
     RefreshChoices
     filesRead = 0
     sheetsRead = 0
+    Set filePaths = CreateObject("Scripting.Dictionary")
 
     Set pendingRows = New Collection
     buffering = True
@@ -646,6 +782,9 @@ Private Sub ScanFile(ByVal path As String, ByVal overrides As Object)
     Dim fileStart As Long
 
     label = FileNameOf(path)
+    currentFileHash = FileIdentity(path)
+    If filePaths Is Nothing Then Set filePaths = CreateObject("Scripting.Dictionary")
+    If Not filePaths.Exists(label) Then filePaths(label) = path
 
     ' A file already open in Excel (often this workbook itself, saved in the
     ' same folder) would be handed back by Workbooks.Open and then closed
@@ -1292,7 +1431,7 @@ Private Sub DropCopies(ByVal firstIndex As Long)
         If full(s) Then
             If Not emitted(s) Then
                 pendingRows.Add Array(CStr(items(i)(0)), sheetNames(s), 0, "Skip", "", "", "", _
-                                      "Skipped", reason(s), "")
+                                      "Skipped", reason(s), "", currentFileHash)
                 emitted(s) = True
             End If
         Else
@@ -1305,7 +1444,7 @@ Private Sub DropCopies(ByVal firstIndex As Long)
                 End If
                 If hit Then
                     pendingRows.Add Array(CStr(items(i)(0)), sheetNames(s), 0, layoutOf(s), "", "", "", _
-                                          "Skipped", reason(s), "")
+                                          "Skipped", reason(s), "", currentFileHash)
                 End If
             End If
         End If
@@ -2003,13 +2142,13 @@ Private Sub WriteHistoryRow(ByVal fileLabel As String, ByVal sheetName As String
 
     If buffering Then
         pendingRows.Add Array(fileLabel, sheetName, rowNumber, layoutText, payee, heading, code, _
-                              statusText, reason, dateKey)
+                              statusText, reason, dateKey, currentFileHash)
         Exit Sub
     End If
 
     Set lr = HistoryTable().ListRows.Add
     lr.Range.Value = Array(fileLabel, sheetName, rowNumber, layoutText, payee, heading, code, _
-                           statusText, reason)
+                           statusText, reason, currentFileHash)
     ' The row write can coerce "0100" to 100; rewrite the Code cell as text so
     ' a leading-zero chart code survives the round trip.
     SetCodeText HistoryTable(), lr.Index, code
@@ -2321,6 +2460,83 @@ Private Function FileNameOf(ByVal path As String) As String
     End If
 End Function
 
+Private Sub BuildCrcTables()
+    Dim i As Long
+    Dim j As Long
+    Dim crc As Long
+    Dim b1 As Long
+
+    If crcTablesReady Then Exit Sub
+    For i = 0 To 255
+        crc = i
+        For j = 0 To 7
+            If (crc And 1) <> 0 Then
+                crc = (Int(crc / 2) And &H7FFFFFFF) Xor &HEDB88320
+            Else
+                crc = Int(crc / 2) And &H7FFFFFFF
+            End If
+        Next j
+        crcTable256(i) = crc
+    Next i
+    ' R11.11: a two-byte table halves the byte loop and the divisions, so a
+    ' ~5 MB file hashes under the 2 s target on this machine.
+    For i = 0 To 65535
+        crc = crcTable256(i And &HFF)
+        b1 = (i \ &H100) And &HFF
+        crc = crcTable256((crc Xor b1) And &HFF) Xor ((crc And &HFFFFFF00) \ &H100 And &HFFFFFF)
+        crcTablePair(i) = crc
+    Next i
+    crcTablesReady = True
+End Sub
+
+Private Function FileIdentity(ByVal path As String) As String
+    Dim fnum As Integer
+    Dim longs() As Long
+    Dim remBytes() As Byte
+    Dim n As Long
+    Dim crc As Long
+    Dim i As Long
+    Dim k As Long
+    Dim count As Long
+    Dim w As Long
+
+    BuildCrcTables
+
+    On Error GoTo Fail
+    fnum = FreeFile
+    Open path For Binary Access Read Shared As #fnum
+    n = LOF(fnum)
+    count = n \ 4
+    If count > 0 Then
+        ReDim longs(0 To count - 1)
+        Get #fnum, , longs
+    End If
+    If n - count * 4 > 0 Then
+        ReDim remBytes(0 To n - count * 4 - 1)
+        Get #fnum, , remBytes
+    End If
+    Close #fnum
+
+    crc = &HFFFFFFFF
+    For k = 0 To count - 1
+        w = longs(k)
+        crc = crcTablePair((crc Xor (w And &HFFFF&)) And &HFFFF&) Xor (((crc And &HFFFF0000) \ &H10000) And &HFFFF&)
+        crc = crcTablePair((crc Xor (((w And &HFFFF0000) \ &H10000) And &HFFFF&)) And &HFFFF&) Xor (((crc And &HFFFF0000) \ &H10000) And &HFFFF&)
+    Next k
+    If n - count * 4 > 0 Then
+        For i = 0 To UBound(remBytes)
+            crc = crcTable256((crc Xor remBytes(i)) And &HFF) Xor ((crc And &HFFFFFF00) \ &H100 And &HFFFFFF)
+        Next i
+    End If
+    crc = crc Xor &HFFFFFFFF
+    FileIdentity = "id=crc32:" & Right$("00000000" & Hex$(crc), 8) & ":" & CStr(n)
+    Exit Function
+Fail:
+    On Error Resume Next
+    Close #fnum
+    FileIdentity = ""
+End Function
+
 Private Function ParentFolder(ByVal path As String) As String
     Dim cut As Long
     cut = InStrRev(path, "\")
@@ -2431,8 +2647,14 @@ Private Sub FlushHistoryRows()
     i = 0
     For Each item In pendingRows
         i = i + 1
-        For c = 0 To ITEM_DATE - 1
-            If c + 1 <= cols Then arr(i, c + 1) = item(c)
+        For c = 1 To cols
+            Dim bufIdx As Long
+            If StrComp(lo.ListColumns(c).Name, "File Hash", vbTextCompare) = 0 Then
+                bufIdx = ITEM_HASH
+            Else
+                bufIdx = c - 1
+            End If
+            If bufIdx <= UBound(item) Then arr(i, c) = item(bufIdx)
         Next c
     Next item
 

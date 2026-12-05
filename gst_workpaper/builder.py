@@ -63,6 +63,7 @@ MEMORY_COLS = (
 HEADERMAP_COLS = ("Heading", "Rows", "Samples", "Code", "Status", "New Type", "New GST")
 HISTORY_COLS = (
     "File", "Sheet", "Row", "Layout", "Payee", "Heading", "Code", "Status", "Reason",
+    "File Hash",
 )
 
 HEADER_MAP_CODES = "HeaderMapCodeList"
@@ -839,7 +840,7 @@ def _history_sheet(wb: Workbook) -> None:
     })
     for c in range(1, len(HISTORY_COLS) + 1):
         ws.cell(row=header_row + 1, column=c).fill = PAPER_FILL
-    _add_table(ws, T_HISTORY, f"A{header_row}:I{header_row + 1}", style="TableStyleLight1")
+    _add_table(ws, T_HISTORY, f"A{header_row}:J{header_row + 1}", style="TableStyleLight1")
     history_code_col = HISTORY_COLS.index("Code") + 1
     for row in range(header_row + 1, header_row + 5001):
         ws.cell(row=row, column=history_code_col).number_format = "@"
@@ -851,7 +852,7 @@ def _history_sheet(wb: Workbook) -> None:
     layout_dv.add(f"D{header_row + 1}:D{header_row + 1000}")
 
     # The mapping list sits to the right so either table can grow on its own.
-    map_start = 11  # K
+    map_start = 12  # L
     _header_row(ws, header_row, HEADERMAP_COLS, start_col=map_start, width={
         "Heading": 30, "Rows": 8, "Samples": 46, "Code": 12, "Status": 18,
         "New Type": 12, "New GST": 14,
@@ -859,7 +860,7 @@ def _history_sheet(wb: Workbook) -> None:
     for c in range(map_start, map_start + len(HEADERMAP_COLS)):
         ws.cell(row=header_row + 1, column=c).fill = PAPER_FILL
     map_end = get_column_letter(map_start + len(HEADERMAP_COLS) - 1)
-    _add_table(ws, T_HEADERMAP, f"K{header_row}:{map_end}{header_row + 1}", style="TableStyleLight1")
+    _add_table(ws, T_HEADERMAP, f"L{header_row}:{map_end}{header_row + 1}", style="TableStyleLight1")
     ws.freeze_panes = f"A{header_row + 1}"
 
     # A list validation cannot mix a table reference with the literal IGNORE,
