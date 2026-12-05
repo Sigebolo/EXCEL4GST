@@ -1,0 +1,23 @@
+NOTICE — EXCEL4GST
+
+Copyright 2026 Mengma AI Labs, Auckland, New Zealand.
+This product is licensed under the Apache License 2.0 (see LICENSE).
+
+The Apache-2.0 licence covers copyright (and patent) only. It does NOT grant
+any right to use our trademarks:
+
+- the "Mengma AI Labs" name,
+- the Mengma tianma logo (docs/assets/logo.png, docs/assets/logo_home.png),
+- any product or feature name presented as ours.
+
+What this means in practice:
+
+- Keep the attribution and the logo where they are (workbook Home sheet and
+  Guide sheet, README, docs). Do not strip them from any copy you distribute.
+- Do not present a modified copy or a fork as ours, and do not use our name
+  or logo to endorse one.
+- To use the name or logo with permission (for example a practice-branded
+  build), contact us via https://www.mengmaailabs.com.
+
+If you find a copy with our attribution removed or our name on something we
+did not make, tell us at the address above — that report is how we enforce it.

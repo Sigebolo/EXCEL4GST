@@ -187,3 +187,13 @@ YouTube) to follow.
 ## License
 
 Apache License 2.0 — see [LICENSE](LICENSE).
+
+## Trademark
+
+The "Mengma AI Labs" name and the tianma logo are our trademarks — Apache-2.0
+covers copyright, not trademark. Keep the attribution and logo in place, don't
+present a fork as ours. See [NOTICE](NOTICE).
+
+## Credits
+
+Built by [Mengma AI Labs](https://www.mengmaailabs.com), Auckland. Released under the Apache-2.0 licence.

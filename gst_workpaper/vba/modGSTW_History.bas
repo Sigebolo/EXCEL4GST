@@ -35,6 +35,25 @@ Private Const CHOICE_FIRST_ROW As Long = 2
 Private Const CHOICE_CODE_COL As Long = 26     ' Z
 Private Const CHOICE_LABEL_COL As Long = 27    ' AA
 Private Const CHOICE_NAME As String = "HeaderMapCodeList"
+' The reason the accountant's own Skip carries; LayoutOverrides keys on it so
+' the choice survives the next scan (R2.6, R10.1).
+Private Const ACCOUNTANT_SKIP As String = "skipped by the accountant"
+' A History row as buffered: the nine table columns, then the date key the
+' copy pass compares (scan-time only, never written to tblHistory, R9).
+Private Const ITEM_DATE As Long = 9
+Private Const ITEM_HASH As Long = 10
+Private currentFileHash As String
+Private filePaths As Object
+' CRC-32 tables (R11.1, R11.11): built once per Excel session, so the timed
+' FileIdentity call is the byte loop only.
+Private crcTable256(0 To 255) As Long
+Private crcTablePair(0 To 65535) As Long
+Private crcTablesReady As Boolean
+' R8.6: why a bank statement is left out, and what the accountant sets to read
+' it anyway. The reference model carries the same string.
+Private Const BANK_STATEMENT_REASON As String = "bank statement columns - set Layout to Vertical to read it"
+' R8.7: a payee heading with only bank-side columns next to it.
+Private Const PAYEE_ONLY_REASON As String = "only bank-side columns next to the payee - set Layout to Horizontal to read it"
 
 Private headerMap As Object       ' NormHeading -> chart code or IGNORE
 ' Writing an answer to the mapping list raises Workbook_SheetChange, which
@@ -258,12 +277,14 @@ Private Function LearnHistory(ByVal stats As Object, ByRef merged As Long, _
 
     For Each key In stats.Keys
         Set stat = stats(CStr(key))
-        If CBool(stat("imported")) Then imported = imported + 1
+        If CBool(stat("identity")) Then imported = imported + 1
     Next key
 End Function
 
 Private Function StatFor(ByVal stats As Object, ByVal fileLabel As String) As Object
     Dim stat As Object
+    Dim fullPath As String
+    Dim token As String
 
     If Not stats.Exists(fileLabel) Then
         Set stat = CreateObject("Scripting.Dictionary")
@@ -271,7 +292,19 @@ Private Function StatFor(ByVal stats As Object, ByVal fileLabel As String) As Ob
         Set stat("skipped") = CreateObject("Scripting.Dictionary")  ' reason -> count
         Set stat("codes") = CreateObject("Scripting.Dictionary")    ' payee key -> codes
         stat("learned") = 0&
-        stat("imported") = HistoryAlreadyImported(fileLabel)
+        fullPath = ""
+        If Not filePaths Is Nothing Then
+            If filePaths.Exists(fileLabel) Then fullPath = CStr(filePaths(fileLabel))
+        End If
+        stat("path") = fullPath
+        token = TokenForFile(fileLabel)
+        stat("token") = token
+        stat("verdict") = ImportVerdict(fileLabel, token, fullPath)
+        ' R11.10: identity, changed and legacy name-only all suppress learning;
+        ' a same-name file is a different file and is learned.
+        stat("imported") = (stat("verdict") = "identity" Or stat("verdict") = "changed" _
+                            Or stat("verdict") = "name-only")
+        stat("identity") = (stat("verdict") = "identity")
         Set stats(fileLabel) = stat
     End If
     Set StatFor = stats(fileLabel)
@@ -320,20 +353,107 @@ End Sub
 ' A file is learned once. The audit row is the record, so a second Finish on
 ' the same folder finds it and leaves the counts alone (R5.5).
 Private Function HistoryAlreadyImported(ByVal fileLabel As String) As Boolean
+    Dim fp As String
+    fp = ""
+    If Not filePaths Is Nothing Then
+        If filePaths.Exists(fileLabel) Then fp = CStr(filePaths(fileLabel))
+    End If
+    HistoryAlreadyImported = (ImportVerdict(fileLabel, TokenForFile(fileLabel), fp) <> "none")
+End Function
+
+Private Function ImportVerdict(ByVal fileLabel As String, ByVal token As String, ByVal fullPath As String) As String
     Dim audit As ListObject
     Dim i As Long
     Dim detail As String
+    Dim namePart As String
+    Dim rowToken As String
+    Dim rowPath As String
+    Dim identity As Boolean
+    Dim changed As Boolean
+    Dim nameOnly As Boolean
+    Dim sameName As Boolean
 
     Set audit = Tbl(T_AUDIT)
-    If audit Is Nothing Then Exit Function
+    If audit Is Nothing Then
+        ImportVerdict = "none"
+        Exit Function
+    End If
 
     For i = 1 To DataRows(audit)
         If CellText(audit, i, "Action") = "History file" Then
             detail = CellText(audit, i, "Detail")
-            If StrComp(Left$(detail, Len(fileLabel) + 2), fileLabel & " |", vbTextCompare) = 0 Then
-                HistoryAlreadyImported = True
-                Exit Function
+            namePart = detail
+            If InStr(detail, " | ") > 0 Then namePart = Left$(detail, InStr(detail, " | ") - 1)
+            rowToken = ""
+            Dim p As Variant
+            For Each p In Split(detail, " | ")
+                If Left$(CStr(p), 3) = "id=" And Len(CStr(p)) > 3 Then
+                    rowToken = CStr(p)
+                    Exit For
+                End If
+            Next p
+            rowPath = ParseDetailField(detail, "path")
+
+            ' R11.3: content identity decides first, whatever the name or
+            ' folder - a file copied under a new name is already imported.
+            If Len(token) > 0 And Len(rowToken) > 0 And rowToken = token Then
+                identity = True
+            ElseIf StrComp(Trim$(namePart), fileLabel, vbTextCompare) = 0 Then
+                ' The name-based branches are decided only after identity.
+                If Len(rowToken) > 0 Then
+                    If Len(rowPath) > 0 And StrComp(rowPath, fullPath, vbTextCompare) = 0 Then
+                        changed = True
+                    Else
+                        sameName = True
+                    End If
+                Else
+                    nameOnly = True
+                End If
             End If
+        End If
+    Next i
+
+    If identity Then
+        ImportVerdict = "identity"
+    ElseIf changed Then
+        ImportVerdict = "changed"
+    ElseIf nameOnly Then
+        ImportVerdict = "name-only"
+    ElseIf sameName Then
+        ImportVerdict = "same-name"
+    Else
+        ImportVerdict = "none"
+    End If
+End Function
+
+Private Function ParseDetailField(ByVal detail As String, ByVal field As String) As String
+    Dim parts() As String
+    Dim p As Variant
+    parts = Split(detail, " | ")
+    For Each p In parts
+        If Left$(CStr(p), Len(field) + 1) = field & "=" Then
+            ParseDetailField = Mid$(CStr(p), Len(field) + 2)
+            Exit Function
+        End If
+    Next p
+End Function
+
+Private Function TokenForFile(ByVal fileLabel As String) As String
+    Dim history As ListObject
+    Dim i As Long
+    Dim ci As Long
+    Set history = Tbl(T_HISTORY)
+    If history Is Nothing Then Exit Function
+    ci = 0
+    Dim c As Long
+    For c = 1 To history.ListColumns.Count
+        If StrComp(history.ListColumns(c).Name, "File Hash", vbTextCompare) = 0 Then ci = c: Exit For
+    Next c
+    If ci = 0 Then Exit Function
+    For i = 1 To DataRows(history)
+        If CellText(history, i, "File") = fileLabel Then
+            TokenForFile = CStr(history.DataBodyRange.Cells(i, ci).Value)
+            Exit Function
         End If
     Next i
 End Function
@@ -343,15 +463,22 @@ End Function
 Private Sub AuditHistory(ByVal stats As Object, ByVal learned As Long, ByVal merged As Long)
     Dim key As Variant
     Dim stat As Object
+    Dim token As String
+    Dim fullPath As String
 
     For Each key In stats.Keys
         Set stat = stats(CStr(key))
         ' The row is also the "this file was already imported" marker, so a
         ' second Finish must not write it again.
         If Not CBool(stat("imported")) Then
-            AuditLog "History file", CStr(key) & " | " & SheetText(stat) & " | " & _
-                     CLng(stat("learned")) & " row(s) | " & ConflictCount(stat) & " conflict(s)" & _
-                     SkipText(stat)
+            token = ""
+            fullPath = ""
+            If stat.Exists("token") Then token = CStr(stat("token"))
+            If stat.Exists("path") Then fullPath = CStr(stat("path"))
+            If Len(token) = 0 Then token = TokenForFile(CStr(key))
+            AuditLog "History file", CStr(key) & " | " & token & " | path=" & fullPath & " | " & _
+                     SheetText(stat) & " | " & CLng(stat("learned")) & " row(s) | " & _
+                     ConflictCount(stat) & " conflict(s)" & SkipText(stat)
         End If
     Next key
 End Sub
@@ -415,6 +542,9 @@ Private Function FinishText(ByVal ready As Long, ByVal learned As Long, ByVal me
     Dim vertical As Long
     Dim horizontal As Long
     Dim conflicts As Long
+    Dim changedFiles As Long
+    Dim sameNameFiles As Long
+    Dim nameOnlyFiles As Long
     Dim out As String
 
     For Each key In stats.Keys
@@ -423,6 +553,13 @@ Private Function FinishText(ByVal ready As Long, ByVal learned As Long, ByVal me
         Set sheets = stat("sheets")
         totalSheets = totalSheets + sheets.Count
         conflicts = conflicts + ConflictCount(stat)
+        If CStr(stat("verdict")) = "changed" Then
+            changedFiles = changedFiles + 1
+        ElseIf CStr(stat("verdict")) = "same-name" Then
+            sameNameFiles = sameNameFiles + 1
+        ElseIf CStr(stat("verdict")) = "name-only" Then
+            nameOnlyFiles = nameOnlyFiles + 1
+        End If
         For Each note In sheets.Keys
             If CStr(sheets(CStr(note))) = "Vertical" Then
                 vertical = vertical + 1
@@ -444,7 +581,52 @@ Private Function FinishText(ByVal ready As Long, ByVal learned As Long, ByVal me
     If imported > 0 Then
         out = out & imported & " file(s) were already imported and were not counted again." & vbCrLf
     End If
+    If changedFiles > 0 Then
+        out = out & changedFiles & " file(s) changed since they were imported - delete their Audit row to learn them again." & vbCrLf
+    End If
+    If sameNameFiles > 0 Then
+        out = out & sameNameFiles & " file(s) share a name with an earlier import but are different files (their codes were learned)." & vbCrLf
+    End If
+    If nameOnlyFiles > 0 Then
+        out = out & nameOnlyFiles & " file(s) matched by name only - an older import; delete its Audit row to learn it." & vbCrLf
+    End If
+    out = out & LeftOutText(stats)
     FinishText = out & vbCrLf & "Header map: " & HeaderMapPath() & vbCrLf & "Memory: " & saved
+End Function
+
+' R10.2: what the scan left out, read back from the History rows themselves,
+' so a Finish after save / close / reopen says the same.
+Private Function LeftOutText(ByVal stats As Object) As String
+    Dim key As Variant
+    Dim reasonKey As Variant
+    Dim skipped As Object
+    Dim copySheets As Long
+    Dim idleSheets As Long
+    Dim notTables As Long
+
+    For Each key In stats.Keys
+        Set skipped = stats(CStr(key))("skipped")
+        For Each reasonKey In skipped.Keys
+            ' R9.4 (round 2): a whole copy reads "all N rows already on
+            ' <sheet>"; matched by its fixed opening, since N and the sheet
+            ' vary. A partial copy starts with the number, so it does not hit.
+            If Left$(CStr(reasonKey), 4) = "all " And _
+               InStr(1, CStr(reasonKey), " rows already on ", vbBinaryCompare) > 0 Then
+                copySheets = copySheets + CLng(skipped(CStr(reasonKey)))
+            ElseIf Left$(CStr(reasonKey), 18) = "no learnable rows:" Then
+                idleSheets = idleSheets + CLng(skipped(CStr(reasonKey)))
+            ElseIf CStr(reasonKey) = "no workpaper table found" _
+                    Or CStr(reasonKey) = BANK_STATEMENT_REASON _
+                    Or CStr(reasonKey) = PAYEE_ONLY_REASON Then
+                ' R10.3: the bank-statement and payee-only reasons are sheets
+                ' with no workpaper table too.
+                notTables = notTables + CLng(skipped(CStr(reasonKey)))
+            End If
+        Next reasonKey
+    Next key
+    If copySheets + idleSheets + notTables = 0 Then Exit Function
+    LeftOutText = "Left out: " & copySheets & " copy sheet(s), " & idleSheets & " sheet(s) with nothing to learn, " & _
+                  notTables & " sheet(s) with no workpaper table." & vbCrLf
 End Function
 
 ' --- Scan ----------------------------------------------------------------
@@ -478,6 +660,7 @@ Private Sub RunScan(ByVal folder As String)
     RefreshChoices
     filesRead = 0
     sheetsRead = 0
+    Set filePaths = CreateObject("Scripting.Dictionary")
 
     Set pendingRows = New Collection
     buffering = True
@@ -596,8 +779,12 @@ Private Sub ScanFile(ByVal path As String, ByVal overrides As Object)
     Dim opened As Boolean
     Dim message As String
     Dim previousSecurity As Long
+    Dim fileStart As Long
 
     label = FileNameOf(path)
+    currentFileHash = FileIdentity(path)
+    If filePaths Is Nothing Then Set filePaths = CreateObject("Scripting.Dictionary")
+    If Not filePaths.Exists(label) Then filePaths(label) = path
 
     ' A file already open in Excel (often this workbook itself, saved in the
     ' same folder) would be handed back by Workbooks.Open and then closed
@@ -620,11 +807,14 @@ Private Sub ScanFile(ByVal path As String, ByVal overrides As Object)
     opened = True
     filesRead = filesRead + 1
 
+    fileStart = PendingCount() + 1
     For Each ws In wb.Worksheets
         Trace "sheet " & label & " / " & ws.Name
         ScanSheet ws, label, overrides
         Trace "done  " & label & " / " & ws.Name & " (" & PendingCount() & " rows buffered)"
     Next ws
+    ' R9: the same transactions pasted to another tab are not new evidence.
+    DropCopies fileStart
 
     wb.Close SaveChanges:=False
     opened = False
@@ -669,7 +859,8 @@ Private Sub ScanSheet(ByVal ws As Worksheet, ByVal fileLabel As String, ByVal ov
     Dim lastCol As Long
     Dim headerRow As Long
     Dim layoutText As String
-    Dim override As String
+    Dim forced As String
+    Dim sheetStart As Long
 
     lastRow = ws.UsedRange.Row + ws.UsedRange.Rows.Count - 1
     lastCol = ws.UsedRange.Column + ws.UsedRange.Columns.Count - 1
@@ -680,34 +871,74 @@ Private Sub ScanSheet(ByVal ws As Worksheet, ByVal fileLabel As String, ByVal ov
         Exit Sub
     End If
 
-    Trace "  rows " & lastRow & " cols " & lastCol & ": detecting layout"
-    layoutText = DetectLayout(ws, 1, lastRow, lastCol, headerRow)
-    Trace "  layout " & layoutText & ", header row " & headerRow
-    If headerRow = 0 Then
-        WriteHistoryRow fileLabel, ws.Name, 0, "Skip", "", "", "", "Skipped", "no workpaper table found"
+    ' R2.6 / R10.1: the accountant may overrule the detected layout and scan again.
+    forced = UCase$(OverrideFor(overrides, fileLabel, ws.Name))
+    ' R10.2 (round 2d): the accountant's Skip is written before anything else,
+    ' whatever the sheet holds - a skip on a sheet whose detection fails must
+    ' come back as `skipped by the accountant`, not as a scan reason, or the
+    ' skip would evaporate on the next scan.
+    If forced = "SKIP" Then
+        WriteHistoryRow fileLabel, ws.Name, 0, "Skip", "", "", "", "Skipped", ACCOUNTANT_SKIP
         Exit Sub
     End If
 
-    ' R2.6: the accountant may overrule the detected layout and scan again.
-    override = OverrideFor(overrides, fileLabel, ws.Name)
-    If Len(override) > 0 Then
-        If UCase$(override) = "SKIP" Then
-            WriteHistoryRow fileLabel, ws.Name, headerRow, "Skip", "", "", "", "Skipped", _
-                             "skipped by the accountant"
+    Trace "  rows " & lastRow & " cols " & lastCol & ": detecting layout"
+    layoutText = DetectLayout(ws, 1, lastRow, lastCol, headerRow)
+    Trace "  layout " & layoutText & ", header row " & headerRow
+    ' R8.6: the header row belongs to a bank statement. A forced layout reads
+    ' it as today; otherwise one Row-0 line names the override.
+    If headerRow > 0 And Len(forced) = 0 Then
+        If IsBankStatementRow(ws, headerRow, lastCol) Then
+            WriteHistoryRow fileLabel, ws.Name, 0, "Skip", "", "", "", "Skipped", BANK_STATEMENT_REASON
             Exit Sub
-        ElseIf UCase$(override) = "VERTICAL" Then
-            layoutText = "Vertical"
-        ElseIf UCase$(override) = "HORIZONTAL" Then
-            layoutText = "Horizontal"
         End If
+    End If
+    If headerRow = 0 And (forced = "VERTICAL" Or forced = "HORIZONTAL") Then
+        headerRow = FirstPayeeRow(ws, 1, lastRow, lastCol)
+        If headerRow = 0 Then
+            WriteHistoryRow fileLabel, ws.Name, 0, "Skip", "", "", "", "Skipped", _
+                             "no payee heading in the first 30 rows - Layout cannot be forced"
+            Exit Sub
+        End If
+    End If
+    If headerRow = 0 Then
+        ' Reaching this branch, forced is "": a forced V/H either read above
+        ' or already exited saying it cannot be forced; a forced Skip has
+        ' already been written above.
+        Dim payeeRow As Long
+        payeeRow = FirstPayeeRow(ws, 1, lastRow, lastCol)
+        ' R8.7 (round 2b): the payee heading must have a bookkeeping heading
+        ' beside it - a bank-side paste, not a title-row sheet like "Name:".
+        If payeeRow > 0 And RowHasBookkeepingHeading(ws, payeeRow, lastCol) Then
+            WriteHistoryRow fileLabel, ws.Name, 0, "Skip", "", "", "", "Skipped", PAYEE_ONLY_REASON
+        Else
+            WriteHistoryRow fileLabel, ws.Name, 0, "Skip", "", "", "", "Skipped", "no workpaper table found"
+        End If
+        Exit Sub
+    End If
+
+    If forced = "VERTICAL" Then
+        layoutText = "Vertical"
+    ElseIf forced = "HORIZONTAL" Then
+        layoutText = "Horizontal"
     End If
 
     sheetsRead = sheetsRead + 1
+    sheetStart = PendingCount() + 1
 
     If layoutText = "Vertical" Then
         ReadVertical ws, fileLabel, headerRow, lastRow, lastCol
     Else
-        ReadHorizontal ws, fileLabel, headerRow, lastRow, lastCol
+        ' R10.1 (round 2b): under a forced Horizontal the bank-side words
+        ' count as account columns, so the override can read the sheet.
+        ReadHorizontal ws, fileLabel, headerRow, lastRow, lastCol, _
+                       (forced = "HORIZONTAL")
+    End If
+
+    ' R8.4: a forced layout shows every row; otherwise a sheet that teaches
+    ' nothing costs one History row.
+    If forced <> "VERTICAL" And forced <> "HORIZONTAL" Then
+        CollapseIfNothingToLearn fileLabel, ws.Name, sheetStart
     End If
 End Sub
 
@@ -764,8 +995,9 @@ Private Function NumericColumnsBelow(ByVal ws As Worksheet, ByVal headerRow As L
     bottom = headerRow + 25
     If bottom > lastRow Then bottom = lastRow
 
+    ' R8.3: only a named, non-bookkeeping column can be an account column.
     For c = 1 To lastCol
-        If c <> payeeCol Then
+        If c <> payeeCol And IsAccountHeading(SafeText(ws.Cells(headerRow, c).Value)) Then
             For r = headerRow + 1 To bottom
                 If IsNumberValue(ws.Cells(r, c).Value) Then
                     NumericColumnsBelow = NumericColumnsBelow + 1
@@ -786,9 +1018,11 @@ Private Sub ReadVertical(ByVal ws As Worksheet, ByVal fileLabel As String, ByVal
     Dim payee As String
     Dim codeValue As String
     Dim blankRows As Long
+    Dim dateCol As Long
 
     FindColumn ws, headerRow, lastCol, "code", codeCol
     FindColumn ws, headerRow, lastCol, "payee", payeeCol
+    FindColumn ws, headerRow, lastCol, "date", dateCol
 
     If codeCol = 0 Or payeeCol = 0 Then
         WriteHistoryRow fileLabel, ws.Name, headerRow, "Vertical", "", "", "", "Skipped", _
@@ -811,7 +1045,8 @@ Private Sub ReadVertical(ByVal ws As Worksheet, ByVal fileLabel As String, ByVal
             If Len(codeValue) = 0 Then
                 SkipRow fileLabel, ws.Name, r, "Vertical", "code is blank"
             Else
-                WriteResolved fileLabel, ws.Name, r, "Vertical", payee, codeValue
+                WriteResolved fileLabel, ws.Name, r, "Vertical", payee, codeValue, _
+                              RowDateKey(block, blockRow, dateCol)
             End If
         End If
     Next r
@@ -831,7 +1066,8 @@ Private Function BlankPayeeReason(ByVal count As Long) As String
 End Function
 
 Private Sub ReadHorizontal(ByVal ws As Worksheet, ByVal fileLabel As String, ByVal headerRow As Long, _
-                           ByVal lastRow As Long, ByVal lastCol As Long)
+                           ByVal lastRow As Long, ByVal lastCol As Long, _
+                           Optional ByVal bankSideAreAccounts As Boolean = False)
     Dim block As Variant
     Dim payeeCol As Long
     Dim r As Long
@@ -843,8 +1079,10 @@ Private Sub ReadHorizontal(ByVal ws As Worksheet, ByVal fileLabel As String, ByV
     Dim numericCount As Long
     Dim textCount As Long
     Dim blankRows As Long
+    Dim dateCol As Long
 
     FindColumn ws, headerRow, lastCol, "payee", payeeCol
+    FindColumn ws, headerRow, lastCol, "date", dateCol
     If payeeCol = 0 Then
         WriteHistoryRow fileLabel, ws.Name, headerRow, "Horizontal", "", "", "", "Skipped", _
                          "no payee column"
@@ -874,7 +1112,7 @@ Private Sub ReadHorizontal(ByVal ws As Worksheet, ByVal fileLabel As String, ByV
 
             For c = 1 To lastCol
                 If c <> payeeCol Then
-                    If Not IsBookkeepingHeading(headings(c)) Then
+                    If IsAccountHeading(headings(c), bankSideAreAccounts) Then
                         If IsNumberValue(BlockValue(block, blockRow, c)) Then
                             numericCount = numericCount + 1
                             chosen = headings(c)
@@ -895,11 +1133,322 @@ Private Sub ReadHorizontal(ByVal ws As Worksheet, ByVal fileLabel As String, ByV
                 WriteHistoryRow fileLabel, ws.Name, r, "Horizontal", payee, "", "", "Split row", _
                                  "numbers in 2 or more account columns"
             Else
-                WriteResolved fileLabel, ws.Name, r, "Horizontal", payee, chosen
+                WriteResolved fileLabel, ws.Name, r, "Horizontal", payee, chosen, _
+                              RowDateKey(block, blockRow, dateCol)
             End If
         End If
     Next r
     NoteBlankRows fileLabel, ws.Name, headerRow, "Horizontal", blankRows
+End Sub
+
+' --- Sheets that teach nothing, and copies (R8.4, R9) ----------------------
+
+' The first row in the first 30 with a payee heading: where a forced layout
+' reads from when detection found no table (R10.1).
+Private Function FirstPayeeRow(ByVal ws As Worksheet, ByVal firstRow As Long, ByVal lastRow As Long, _
+                               ByVal lastCol As Long) As Long
+    Dim bottom As Long
+    Dim r As Long
+    Dim c As Long
+
+    bottom = firstRow + HEADER_SCAN_ROWS - 1
+    If bottom > lastRow Then bottom = lastRow
+    For r = firstRow To bottom
+        For c = 1 To lastCol
+            If IsPayeeHeading(SafeText(ws.Cells(r, c).Value)) Then
+                FirstPayeeRow = r
+                Exit Function
+            End If
+        Next c
+    Next r
+End Function
+
+' R8.7 (round 2b): does this row hold at least one bookkeeping heading (the
+' full R2.5 + R8.1 list) in another column? Distinguishes a bank-side paste
+' (Particulars next to PAID) from a title-row sheet (Name: + a name).
+' Mirrors row_has_bookkeeping_heading.
+Private Function RowHasBookkeepingHeading(ByVal ws As Worksheet, ByVal row As Long, _
+                                          ByVal lastCol As Long) As Boolean
+    Dim c As Long
+
+    For c = 1 To lastCol
+        If IsBookkeepingHeading(SafeText(ws.Cells(row, c).Value)) Then
+            RowHasBookkeepingHeading = True
+            Exit Function
+        End If
+    Next c
+End Function
+
+' R8.6: a header row is a bank statement when it holds all of PARTICULARS,
+' CODE and REFERENCE (the NZ bank export columns) - even when it also has a
+' code or payee heading. BALANCE alone does not decide (round 2b): a cashbook
+' keeps a running balance. Mirrors is_bank_statement_row.
+Private Function IsBankStatementRow(ByVal ws As Worksheet, ByVal headerRow As Long, _
+                                    ByVal lastCol As Long) As Boolean
+    Dim c As Long
+    Dim norm As String
+    Dim particulars As Boolean
+    Dim code As Boolean
+    Dim reference As Boolean
+
+    For c = 1 To lastCol
+        norm = NormHeading(SafeText(ws.Cells(headerRow, c).Value))
+        Select Case norm
+            Case "PARTICULARS"
+                particulars = True
+            Case "CODE"
+                code = True
+            Case "REFERENCE"
+                reference = True
+        End Select
+    Next c
+    IsBankStatementRow = (particulars And code And reference)
+End Function
+
+' Value2 gives a date as its serial day; text dates compare as normalised text.
+Private Function DateKey(ByVal value As Variant) As String
+    On Error Resume Next
+    If IsNumberValue(value) Then
+        DateKey = CStr(Int(CDbl(value)))
+    ElseIf VarType(value) = vbDate Then
+        DateKey = CStr(Int(CDbl(value)))
+    Else
+        DateKey = NormHeading(Trim$(CStr(value & "")))
+    End If
+    On Error GoTo 0
+End Function
+
+Private Function RowDateKey(ByRef block As Variant, ByVal blockRow As Long, ByVal dateCol As Long) As String
+    If dateCol = 0 Then Exit Function
+    RowDateKey = DateKey(BlockValue(block, blockRow, dateCol))
+End Function
+
+Private Function IsCandidateItem(ByVal item As Variant) As Boolean
+    Select Case CStr(item(7))
+        Case "Ready", "Needs mapping", "Ignored"
+            IsCandidateItem = True
+    End Select
+End Function
+
+' R8.4: a sheet with no Ready / Needs mapping / Ignored row is one Row-0 line
+' that says what it held, instead of every split and skipped row.
+Private Sub CollapseIfNothingToLearn(ByVal fileLabel As String, ByVal sheetName As String, _
+                                     ByVal firstIndex As Long)
+    Dim i As Long
+    Dim splits As Long
+    Dim total As Long
+
+    total = PendingCount() - firstIndex + 1
+    If total <= 1 Then Exit Sub
+    For i = firstIndex To pendingRows.Count
+        If IsCandidateItem(pendingRows(i)) Then Exit Sub
+        If CStr(pendingRows(i)(7)) = "Split row" Then splits = splits + 1
+    Next i
+    For i = pendingRows.Count To firstIndex Step -1
+        pendingRows.Remove i
+    Next i
+    WriteHistoryRow fileLabel, sheetName, 0, "Skip", "", "", "", "Skipped", _
+                    "no learnable rows: " & splits & " split, " & (total - splits) & " skipped"
+End Sub
+
+' What a copy repeats whatever its layout: the payee and the code (or the
+' heading while it has none).
+Private Function CopyBase(ByVal item As Variant) As String
+    If Len(CStr(item(6))) > 0 Then
+        CopyBase = NormHeading(CStr(item(4))) & "|" & CStr(item(6))
+    Else
+        CopyBase = NormHeading(CStr(item(4))) & "|" & NormHeading(CStr(item(5)))
+    End If
+End Function
+
+Private Sub Bump(ByVal counts As Object, ByVal key As String)
+    If counts.Exists(key) Then
+        counts(key) = CLng(counts(key)) + 1
+    Else
+        counts(key) = 1&
+    End If
+End Sub
+
+Private Function CountOf(ByVal counts As Object, ByVal key As String) As Long
+    If counts.Exists(key) Then CountOf = CLng(counts(key))
+End Function
+
+' R9: per file, a candidate row already on a higher-ranked sheet is a copy -
+' written nowhere, learned never. Sheets rank by candidate count, then tab
+' order. A row is the n-th occurrence of its identity on its sheet; it is a
+' copy of sheet A when A holds at least n of it. The identity is payee + code
+' or heading, plus the date when both sheets have one. Mirrors drop_copies.
+Private Sub DropCopies(ByVal firstIndex As Long)
+    Dim n As Long
+    Dim items() As Variant
+    Dim isCopy() As Boolean
+    Dim sheetIx() As Long
+    Dim sheetOf As Object
+    Dim sheetCount As Long
+    Dim cand() As Long
+    Dim dated() As Boolean
+    Dim tallyU() As Object
+    Dim tallyD() As Object
+    Dim rank() As Long
+    Dim reason() As String
+    Dim full() As Boolean
+    Dim layoutOf() As String
+    Dim i As Long
+    Dim j As Long
+    Dim r As Long
+    Dim q As Long
+    Dim s As Long
+    Dim o As Long
+    Dim tmp As Long
+    Dim base As String
+    Dim dkey As String
+    Dim seenU As Object
+    Dim seenD As Object
+    Dim bySource As Object
+    Dim copies As Long
+    Dim hit As Boolean
+    Dim srcName As Variant
+    Dim best As String
+    Dim sheetNames() As String
+    Dim emitted() As Boolean
+
+    n = PendingCount() - firstIndex + 1
+    If n < 2 Then Exit Sub
+
+    ReDim items(1 To n)
+    ReDim isCopy(1 To n)
+    ReDim sheetIx(1 To n)
+    Set sheetOf = CreateObject("Scripting.Dictionary")
+    For i = 1 To n
+        items(i) = pendingRows(firstIndex + i - 1)
+        If Not sheetOf.Exists(CStr(items(i)(1))) Then sheetOf(CStr(items(i)(1))) = sheetOf.Count + 1
+        sheetIx(i) = CLng(sheetOf(CStr(items(i)(1))))
+    Next i
+    sheetCount = sheetOf.Count
+    If sheetCount < 2 Then Exit Sub
+
+    ReDim cand(1 To sheetCount)
+    ReDim dated(1 To sheetCount)
+    ReDim tallyU(1 To sheetCount)
+    ReDim tallyD(1 To sheetCount)
+    ReDim reason(1 To sheetCount)
+    ReDim full(1 To sheetCount)
+    ReDim layoutOf(1 To sheetCount)
+    ReDim sheetNames(1 To sheetCount)
+    ReDim emitted(1 To sheetCount)
+    For s = 1 To sheetCount
+        Set tallyU(s) = CreateObject("Scripting.Dictionary")
+        Set tallyD(s) = CreateObject("Scripting.Dictionary")
+    Next s
+    For i = 1 To n
+        s = sheetIx(i)
+        sheetNames(s) = CStr(items(i)(1))
+        If IsCandidateItem(items(i)) Then
+            cand(s) = cand(s) + 1
+            layoutOf(s) = CStr(items(i)(3))
+            If Len(CStr(items(i)(ITEM_DATE))) > 0 Then dated(s) = True
+            Bump tallyU(s), CopyBase(items(i))
+            Bump tallyD(s), CopyBase(items(i)) & "|" & CStr(items(i)(ITEM_DATE))
+        End If
+    Next i
+
+    ' Rank: most candidates first, tab order breaks ties.
+    ReDim rank(1 To sheetCount)
+    For s = 1 To sheetCount
+        rank(s) = s
+    Next s
+    For r = 1 To sheetCount - 1
+        For q = r + 1 To sheetCount
+            If cand(rank(q)) > cand(rank(r)) Or _
+               (cand(rank(q)) = cand(rank(r)) And rank(q) < rank(r)) Then
+                tmp = rank(r)
+                rank(r) = rank(q)
+                rank(q) = tmp
+            End If
+        Next q
+    Next r
+
+    For r = 2 To sheetCount
+        s = rank(r)
+        If cand(s) > 0 Then
+            Set seenU = CreateObject("Scripting.Dictionary")
+            Set seenD = CreateObject("Scripting.Dictionary")
+            Set bySource = CreateObject("Scripting.Dictionary")
+            copies = 0
+            For i = 1 To n
+                If sheetIx(i) = s Then
+                    If IsCandidateItem(items(i)) Then
+                        base = CopyBase(items(i))
+                        Bump seenU, base
+                        dkey = base & "|" & CStr(items(i)(ITEM_DATE))
+                        If dated(s) Then Bump seenD, dkey
+                        For q = 1 To r - 1
+                            o = rank(q)
+                            If dated(s) And dated(o) Then
+                                hit = (CountOf(tallyD(o), dkey) >= CountOf(seenD, dkey))
+                            Else
+                                hit = (CountOf(tallyU(o), base) >= CountOf(seenU, base))
+                            End If
+                            If hit Then
+                                isCopy(i) = True
+                                Bump bySource, sheetNames(o)
+                                copies = copies + 1
+                                Exit For
+                            End If
+                        Next q
+                    End If
+                End If
+            Next i
+            If copies > 0 Then
+                best = ""
+                For Each srcName In bySource.Keys
+                    If Len(best) = 0 Then
+                        best = CStr(srcName)
+                    ElseIf CLng(bySource(CStr(srcName))) > CLng(bySource(best)) Then
+                        best = CStr(srcName)
+                    End If
+                Next srcName
+                If copies = cand(s) Then
+                    ' R9.4 (round 2): the ranked sheet may be the later paste,
+                    ' so the line says where the rows are, not which tab is
+                    ' the original.
+                    full(s) = True
+                    reason(s) = "all " & copies & " rows already on " & best
+                Else
+                    reason(s) = copies & " row(s) already on " & best
+                End If
+            End If
+        End If
+    Next r
+
+    ' Rebuild this file's buffered rows: a whole copy is one Row-0 line, a
+    ' partial copy keeps its own rows plus one Row-0 note at the end.
+    For i = pendingRows.Count To firstIndex Step -1
+        pendingRows.Remove i
+    Next i
+    For i = 1 To n
+        s = sheetIx(i)
+        If full(s) Then
+            If Not emitted(s) Then
+                pendingRows.Add Array(CStr(items(i)(0)), sheetNames(s), 0, "Skip", "", "", "", _
+                                      "Skipped", reason(s), "", currentFileHash)
+                emitted(s) = True
+            End If
+        Else
+            If Not isCopy(i) Then pendingRows.Add items(i)
+            If Len(reason(s)) > 0 Then
+                If i = n Then
+                    hit = True
+                Else
+                    hit = (sheetIx(i + 1) <> s)
+                End If
+                If hit Then
+                    pendingRows.Add Array(CStr(items(i)(0)), sheetNames(s), 0, layoutOf(s), "", "", "", _
+                                          "Skipped", reason(s), "", currentFileHash)
+                End If
+            End If
+        End If
+    Next i
 End Sub
 
 ' --- Heading resolution --------------------------------------------------
@@ -1557,7 +2106,8 @@ End Function
 ' --- History rows --------------------------------------------------------
 
 Private Sub WriteResolved(ByVal fileLabel As String, ByVal sheetName As String, ByVal rowNumber As Long, _
-                          ByVal layoutText As String, ByVal payee As String, ByVal heading As String)
+                          ByVal layoutText As String, ByVal payee As String, ByVal heading As String, _
+                          Optional ByVal dateKey As String = "")
     Dim resolved As String
     Dim statusText As String
     Dim reason As String
@@ -1567,15 +2117,15 @@ Private Sub WriteResolved(ByVal fileLabel As String, ByVal sheetName As String, 
     If resolved = CODE_IGNORE Then
         statusText = "Ignored"
         reason = "column ignored"
-        WriteHistoryRow fileLabel, sheetName, rowNumber, layoutText, payee, heading, "", statusText, reason
+        WriteHistoryRow fileLabel, sheetName, rowNumber, layoutText, payee, heading, "", statusText, reason, dateKey
     ElseIf Len(resolved) > 0 Then
         statusText = "Ready"
         reason = "mapped to " & resolved
-        WriteHistoryRow fileLabel, sheetName, rowNumber, layoutText, payee, heading, resolved, statusText, reason
+        WriteHistoryRow fileLabel, sheetName, rowNumber, layoutText, payee, heading, resolved, statusText, reason, dateKey
     Else
         statusText = "Needs mapping"
         reason = "heading is not in the chart"
-        WriteHistoryRow fileLabel, sheetName, rowNumber, layoutText, payee, heading, "", statusText, reason
+        WriteHistoryRow fileLabel, sheetName, rowNumber, layoutText, payee, heading, "", statusText, reason, dateKey
     End If
 End Sub
 
@@ -1586,18 +2136,19 @@ End Sub
 
 Private Sub WriteHistoryRow(ByVal fileLabel As String, ByVal sheetName As String, ByVal rowNumber As Long, _
                             ByVal layoutText As String, ByVal payee As String, ByVal heading As String, _
-                            ByVal code As String, ByVal statusText As String, ByVal reason As String)
+                            ByVal code As String, ByVal statusText As String, ByVal reason As String, _
+                            Optional ByVal dateKey As String = "")
     Dim lr As ListRow
 
     If buffering Then
         pendingRows.Add Array(fileLabel, sheetName, rowNumber, layoutText, payee, heading, code, _
-                              statusText, reason)
+                              statusText, reason, dateKey, currentFileHash)
         Exit Sub
     End If
 
     Set lr = HistoryTable().ListRows.Add
     lr.Range.Value = Array(fileLabel, sheetName, rowNumber, layoutText, payee, heading, code, _
-                           statusText, reason)
+                           statusText, reason, currentFileHash)
     ' The row write can coerce "0100" to 100; rewrite the Code cell as text so
     ' a leading-zero chart code survives the round trip.
     SetCodeText HistoryTable(), lr.Index, code
@@ -1618,9 +2169,13 @@ End Function
 Private Function LayoutOverrides() As Object
     Dim history As ListObject
     Dim overrides As Object
+    Dim skipSheets As Object
+    Dim forceSheets As Object
+    Dim pinnedSheets As Object
     Dim i As Long
     Dim key As String
     Dim layoutText As String
+    Dim vKey As Variant
 
     Set overrides = CreateObject("Scripting.Dictionary")
     Set history = Tbl(T_HISTORY)
@@ -1629,18 +2184,45 @@ Private Function LayoutOverrides() As Object
         Exit Function
     End If
 
+    ' R2.6, R10.1, R10.1a (round 2c): an explicit order per File|Sheet key,
+    ' so the outcome never depends on row order.
+    '   1. skip   - the accountant typed Skip into the Layout of a row of a
+    '               read sheet (Status <> Skipped), or the ACCOUNTANT_SKIP
+    '               Row-0 line still shows Layout = Skip;
+    '   2. force  - a Row-0 Skipped line whose Layout is Vertical/Horizontal:
+    '               the accountant overrode a left-out sheet or undid a skip;
+    '   3. pinned - any other row with Layout Vertical/Horizontal (R10.1a):
+    '               a read sheet keeps its layout.
+    ' Skip wins over everything for that sheet.
+    Set skipSheets = CreateObject("Scripting.Dictionary")
+    Set forceSheets = CreateObject("Scripting.Dictionary")
+    Set pinnedSheets = CreateObject("Scripting.Dictionary")
     For i = 1 To DataRows(history)
-        ' Only a layout the accountant set on a sheet that was read counts as an
-        ' override. A skip written by the scan itself must not stop the next
-        ' scan from detecting that sheet.
-        If CellText(history, i, "Status") <> "Skipped" Then
-            layoutText = CellText(history, i, "Layout")
-            If Len(layoutText) > 0 Then
-                key = OverrideKey(CellText(history, i, "File"), CellText(history, i, "Sheet"))
-                overrides(key) = layoutText
-            End If
+        key = OverrideKey(CellText(history, i, "File"), CellText(history, i, "Sheet"))
+        layoutText = UCase$(CellText(history, i, "Layout"))
+        If CellText(history, i, "Status") <> "Skipped" And layoutText = "SKIP" Then
+            skipSheets(key) = True
+        ElseIf Val(CellText(history, i, "Row")) = 0 And _
+               CellText(history, i, "Reason") = ACCOUNTANT_SKIP And layoutText = "SKIP" Then
+            skipSheets(key) = True
+        ElseIf CellText(history, i, "Status") = "Skipped" And _
+               Val(CellText(history, i, "Row")) = 0 And _
+               (layoutText = "VERTICAL" Or layoutText = "HORIZONTAL") Then
+            forceSheets(key) = CellText(history, i, "Layout")
+        ElseIf layoutText = "VERTICAL" Or layoutText = "HORIZONTAL" Then
+            If Not pinnedSheets.Exists(key) Then pinnedSheets(key) = CellText(history, i, "Layout")
         End If
     Next i
+
+    For Each vKey In skipSheets.Keys
+        overrides(CStr(vKey)) = "Skip"
+    Next vKey
+    For Each vKey In forceSheets.Keys
+        If Not overrides.Exists(CStr(vKey)) Then overrides(CStr(vKey)) = CStr(forceSheets(CStr(vKey)))
+    Next vKey
+    For Each vKey In pinnedSheets.Keys
+        If Not overrides.Exists(CStr(vKey)) Then overrides(CStr(vKey)) = CStr(pinnedSheets(CStr(vKey)))
+    Next vKey
 
     Set LayoutOverrides = overrides
 End Function
@@ -1738,9 +2320,38 @@ Private Function IsPayeeHeading(ByVal text As String) As Boolean
                                 ChrW$(&H63CF) & ChrW$(&H8FF0) & "|")
 End Function
 
+' R2.5: structure and money columns that never hold a coding decision,
+' whatever the layout.
+Private Function IsLedgerHeading(ByVal text As String) As Boolean
+    IsLedgerHeading = InNormList(NormHeading(text), "|DATE|REF|REFERENCE|AMOUNT|TOTAL|TOTALS|" & _
+                                 "BANK|BALANCE|GST|NET|GROSS|MONTH|NOTES|COMMENT|TYPE|TRANTYPE|")
+End Function
+
+' R8.1: bank-side columns of a statement paste - the money moved, not the
+' account it was coded to. Under a forced Horizontal (R10.1) they count as
+' account columns, so the override can read the sheet.
+Private Function IsBankSideHeading(ByVal text As String) As Boolean
+    IsBankSideHeading = InNormList(NormHeading(text), "|PAID|RECEIVED|DEBIT|DEBITS|CREDIT|CREDITS|" & _
+                                   "WITHDRAWAL|WITHDRAWALS|DEPOSIT|DEPOSITS|MONEYIN|MONEYOUT|")
+End Function
+
+' The full bookkeeping list the R8.1/R8.2 rules use: both lists together.
 Private Function IsBookkeepingHeading(ByVal text As String) As Boolean
-    IsBookkeepingHeading = InNormList(NormHeading(text), "|DATE|REF|REFERENCE|AMOUNT|TOTAL|TOTALS|" & _
-                                      "BANK|BALANCE|GST|NET|GROSS|MONTH|NOTES|COMMENT|TYPE|TRANTYPE|")
+    IsBookkeepingHeading = (IsLedgerHeading(text) Or IsBankSideHeading(text))
+End Function
+
+' R8.1, R8.2, R10.1: an account column has a heading, and not a bookkeeping
+' one - except that a forced Horizontal reads the bank-side words as accounts,
+' so the override promised by the R8.7 reason can actually read the sheet. The
+' R2.5 ledger words never count.
+Private Function IsAccountHeading(ByVal text As String, _
+                                  Optional ByVal bankSideAreAccounts As Boolean = False) As Boolean
+    If Len(NormHeading(text)) = 0 Then Exit Function
+    If bankSideAreAccounts And IsBankSideHeading(text) Then
+        IsAccountHeading = True
+        Exit Function
+    End If
+    IsAccountHeading = Not IsBookkeepingHeading(text)
 End Function
 
 Private Function IsTotalRow(ByRef block As Variant, ByVal blockRow As Long, ByVal lastCol As Long) As Boolean
@@ -1781,6 +2392,11 @@ Private Sub FindColumn(ByVal ws As Worksheet, ByVal headerRow As Long, ByVal las
                 End If
             Case "payee"
                 If IsPayeeHeading(text) Then
+                    columnIndex = c
+                    Exit Sub
+                End If
+            Case "date"
+                If NormHeading(text) = "DATE" Then
                     columnIndex = c
                     Exit Sub
                 End If
@@ -1842,6 +2458,83 @@ Private Function FileNameOf(ByVal path As String) As String
     Else
         FileNameOf = path
     End If
+End Function
+
+Private Sub BuildCrcTables()
+    Dim i As Long
+    Dim j As Long
+    Dim crc As Long
+    Dim b1 As Long
+
+    If crcTablesReady Then Exit Sub
+    For i = 0 To 255
+        crc = i
+        For j = 0 To 7
+            If (crc And 1) <> 0 Then
+                crc = (Int(crc / 2) And &H7FFFFFFF) Xor &HEDB88320
+            Else
+                crc = Int(crc / 2) And &H7FFFFFFF
+            End If
+        Next j
+        crcTable256(i) = crc
+    Next i
+    ' R11.11: a two-byte table halves the byte loop and the divisions, so a
+    ' ~5 MB file hashes under the 2 s target on this machine.
+    For i = 0 To 65535
+        crc = crcTable256(i And &HFF)
+        b1 = (i \ &H100) And &HFF
+        crc = crcTable256((crc Xor b1) And &HFF) Xor ((crc And &HFFFFFF00) \ &H100 And &HFFFFFF)
+        crcTablePair(i) = crc
+    Next i
+    crcTablesReady = True
+End Sub
+
+Private Function FileIdentity(ByVal path As String) As String
+    Dim fnum As Integer
+    Dim longs() As Long
+    Dim remBytes() As Byte
+    Dim n As Long
+    Dim crc As Long
+    Dim i As Long
+    Dim k As Long
+    Dim count As Long
+    Dim w As Long
+
+    BuildCrcTables
+
+    On Error GoTo Fail
+    fnum = FreeFile
+    Open path For Binary Access Read Shared As #fnum
+    n = LOF(fnum)
+    count = n \ 4
+    If count > 0 Then
+        ReDim longs(0 To count - 1)
+        Get #fnum, , longs
+    End If
+    If n - count * 4 > 0 Then
+        ReDim remBytes(0 To n - count * 4 - 1)
+        Get #fnum, , remBytes
+    End If
+    Close #fnum
+
+    crc = &HFFFFFFFF
+    For k = 0 To count - 1
+        w = longs(k)
+        crc = crcTablePair((crc Xor (w And &HFFFF&)) And &HFFFF&) Xor (((crc And &HFFFF0000) \ &H10000) And &HFFFF&)
+        crc = crcTablePair((crc Xor (((w And &HFFFF0000) \ &H10000) And &HFFFF&)) And &HFFFF&) Xor (((crc And &HFFFF0000) \ &H10000) And &HFFFF&)
+    Next k
+    If n - count * 4 > 0 Then
+        For i = 0 To UBound(remBytes)
+            crc = crcTable256((crc Xor remBytes(i)) And &HFF) Xor ((crc And &HFFFFFF00) \ &H100 And &HFFFFFF)
+        Next i
+    End If
+    crc = crc Xor &HFFFFFFFF
+    FileIdentity = "id=crc32:" & Right$("00000000" & Hex$(crc), 8) & ":" & CStr(n)
+    Exit Function
+Fail:
+    On Error Resume Next
+    Close #fnum
+    FileIdentity = ""
 End Function
 
 Private Function ParentFolder(ByVal path As String) As String
@@ -1954,15 +2647,28 @@ Private Sub FlushHistoryRows()
     i = 0
     For Each item In pendingRows
         i = i + 1
-        For c = 0 To UBound(item)
-            If c + 1 <= cols Then arr(i, c + 1) = item(c)
+        For c = 1 To cols
+            Dim bufIdx As Long
+            If StrComp(lo.ListColumns(c).Name, "File Hash", vbTextCompare) = 0 Then
+                bufIdx = ITEM_HASH
+            Else
+                bufIdx = c - 1
+            End If
+            If bufIdx <= UBound(item) Then arr(i, c) = item(bufIdx)
         Next c
     Next item
 
     lo.Resize lo.Range.Resize(lo.HeaderRowRange.Rows.Count + existing + n, lo.Range.Columns.Count)
     Set target = lo.DataBodyRange.Rows(existing + 1).Resize(n, cols)
-    ' Codes are identifiers: "0100" must stay "0100".
+    ' Codes are identifiers: "0100" must stay "0100". Sheet names like the
+    ' month tab "202104" are identifiers too - written as numbers they come
+    ' back from the History table as 202104.0 and the next scan cannot find
+    ' the sheet's overrides (R10.1a).
     target.Columns(RequireCol(lo, "Code")).NumberFormat = "@"
+    target.Columns(RequireCol(lo, "File")).NumberFormat = "@"
+    target.Columns(RequireCol(lo, "Sheet")).NumberFormat = "@"
+    target.Columns(RequireCol(lo, "Payee")).NumberFormat = "@"
+    target.Columns(RequireCol(lo, "Heading")).NumberFormat = "@"
     target.Value = arr
     Set pendingRows = Nothing
 End Sub

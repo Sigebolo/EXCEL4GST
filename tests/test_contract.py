@@ -47,6 +47,34 @@ def test_workbook_has_the_sheets_the_macros_expect(workbook):
     assert workbook[builder.HOME]["B3"].value == "=Cfg_ClientName"
 
 
+def test_home_sheet_carries_the_embedded_company_logo(workbook):
+    """The logo is embedded art, not a link: the workbook opens offline."""
+    home = workbook[builder.HOME]
+    assert len(home._images) == 1
+    assert home._images[0].anchor._from.col >= 5  # top right, clear of title
+    texts = [str(cell.value) for row in home.iter_rows() for cell in row if cell.value]
+    assert any("Mengma AI Labs" in text for text in texts)
+
+
+def test_trademark_notice_locks_the_attribution():
+    notice = (Path(builder.__file__).resolve().parent.parent / "NOTICE").read_text(encoding="utf-8")
+    assert "Mengma AI Labs" in notice
+    assert "trademark" in notice.lower()
+    assert "logo.png" in notice
+
+
+def test_guide_sheet_names_the_maker_and_the_trademark(workbook):
+    guide = workbook[builder.GUIDE]
+    texts = [str(cell.value) for row in guide.iter_rows() for cell in row if cell.value]
+    assert any("Mengma AI Labs" in text for text in texts)
+    assert any("trademark" in text.lower() for text in texts)
+
+
+def test_home_logo_is_scaled_not_full_size():
+    source = Path(builder.__file__).read_text(encoding="utf-8")
+    assert "_brand(ws" in source and "BRAND_LOGO" in source
+
+
 def test_tables_are_named_and_present(workbook):
     expected = {
         builder.COA: "tblCOA",
@@ -526,7 +554,7 @@ def test_memory_and_history_code_columns_are_text(workbook):
         assert ws.cell(row=header_row + 500, column=code_col).number_format == "@", sheet_name
 
     # HeaderMap[Code] already holds chart codes, so it stays text too.
-    map_col = 11 + builder.HEADERMAP_COLS.index("Code")
+    map_col = 12 + builder.HEADERMAP_COLS.index("Code")
     assert workbook[builder.HISTORY].cell(row=9, column=map_col).number_format == "@"
 
 
@@ -1140,6 +1168,7 @@ def test_history_tables_carry_their_contract_columns(workbook):
     assert [c.name for c in header_map.tableColumns] == list(builder.HEADERMAP_COLS)
     assert builder.HISTORY_COLS == (
         "File", "Sheet", "Row", "Layout", "Payee", "Heading", "Code", "Status", "Reason",
+        "File Hash",
     )
     assert builder.HEADERMAP_COLS == (
         "Heading", "Rows", "Samples", "Code", "Status", "New Type", "New GST",
@@ -1169,7 +1198,7 @@ def test_history_dropdowns_and_green_code_input(workbook):
     assert builder.HEADER_MAP_CODES in workbook.defined_names
 
     # Green input fill on Code only, not on the other mapping columns.
-    map_start = 11
+    map_start = 12
     code_col = map_start + builder.HEADERMAP_COLS.index("Code")
     heading_col = map_start + builder.HEADERMAP_COLS.index("Heading")
     code_cell = ws.cell(row=9, column=code_col)
@@ -1203,7 +1232,7 @@ def test_history_layout_dropdown_is_limited_to_the_layout_column(workbook):
 
 def test_history_new_type_and_gst_dropdowns_offer_exact_lists(workbook):
     ws = workbook[builder.HISTORY]
-    map_start = 11
+    map_start = 12
     type_col = map_start + builder.HEADERMAP_COLS.index("New Type")
     gst_col = map_start + builder.HEADERMAP_COLS.index("New GST")
     header_row = _table_header_row(ws.tables[builder.T_HEADERMAP])
