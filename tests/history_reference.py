@@ -17,6 +17,9 @@ It mirrors:
   * bank-side and blank headings are never account columns, and horizontal
     needs two named account columns with numbers (R8.1-R8.3);
   * a sheet with nothing to learn collapses to one row (R8.4);
+  * a header row that is a bank statement, or a payee heading with only
+    bank-side columns next to it, is one Row-0 line naming the override
+    (R8.6, R8.7);
   * a row copied from another sheet of the same file is not learned twice
     (R9), and the accountant's Row-0 Layout override (R10.1).
 
@@ -40,18 +43,32 @@ PAYEE_HEADING_WORDS = (
     "PAIDTO", "PAYEE", "DESCRIPTION", "DETAILS", "PARTICULARS",
     "MEMO", "NARRATIVE", "OTHERPARTY", "NAME", "收款方", "描述",
 )
-BOOKKEEPING_HEADING_WORDS = (
+# The R2.5 words: structure and money columns that never hold a coding
+# decision, whatever the layout.
+LEDGER_HEADING_WORDS = (
     "DATE", "REF", "REFERENCE", "AMOUNT", "TOTAL", "TOTALS",
     "BANK", "BALANCE", "GST", "NET", "GROSS", "MONTH", "NOTES",
     "COMMENT", "TYPE", "TRANTYPE",
-    # Bank-side columns of a statement paste: the money moved, not the account
-    # it was coded to (R8.1).
+)
+# The R8.1 bank-side words: the money moved, not the account it was coded to.
+# Under a forced Horizontal (R10.1) they count as account columns.
+BANK_SIDE_HEADING_WORDS = (
     "PAID", "RECEIVED", "DEBIT", "DEBITS", "CREDIT", "CREDITS",
     "WITHDRAWAL", "WITHDRAWALS", "DEPOSIT", "DEPOSITS", "MONEYIN", "MONEYOUT",
 )
+# Their union, the full bookkeeping list the R8.1/R8.2 rules use.
+BOOKKEEPING_HEADING_WORDS = LEDGER_HEADING_WORDS + BANK_SIDE_HEADING_WORDS
 DATE_HEADING = "DATE"
 CANDIDATE_STATUSES = ("Ready", "Needs mapping", "Ignored")
 ACCOUNTANT_SKIP = "skipped by the accountant"
+# R8.6 / R8.7: why a sheet that is not a workpaper table is left out, and what
+# the accountant sets to read it anyway. The VBA carries the same strings.
+BANK_STATEMENT_REASON = "bank statement columns - set Layout to Vertical to read it"
+PAYEE_ONLY_REASON = "only bank-side columns next to the payee - set Layout to Horizontal to read it"
+# R8.6: the NZ bank export columns. A header row holding all three is a bank
+# statement even when it also has a code or payee heading. BALANCE alone does
+# not decide: a cashbook workpaper often keeps a running balance (round 2b).
+BANK_STATEMENT_ALL = ("PARTICULARS", "CODE", "REFERENCE")
 TOTAL_ROW_WORDS = (
     "TOTAL", "SUBTOTAL", "GRANDTOTAL", "BALANCEBF", "BROUGHTFORWARD",
     "合计", "小计",
@@ -125,10 +142,16 @@ def is_bookkeeping_heading(text):
     return _in_words(text, BOOKKEEPING_HEADING_WORDS)
 
 
-def is_account_heading(text):
+def is_account_heading(text, bank_side_are_accounts=False):
     """A column can hold an account only under a non-blank, non-bookkeeping
-    heading (R8.1, R8.2)."""
-    return bool(norm_heading(text)) and not is_bookkeeping_heading(text)
+    heading (R8.1, R8.2). Under a forced Horizontal (R10.1) the bank-side
+    words count as accounts too, so the override can read the sheet; the
+    R2.5 ledger words never do."""
+    if not norm_heading(text):
+        return False
+    if bank_side_are_accounts and _in_words(text, BANK_SIDE_HEADING_WORDS):
+        return True
+    return not is_bookkeeping_heading(text)
 
 
 def is_total_row(values, row, last_col):
@@ -139,19 +162,31 @@ def is_total_row(values, row, last_col):
     return False
 
 
-def _numeric_columns_below(values, header_row, payee_col, last_row, last_col):
+def _numeric_columns_below(values, header_row, payee_col, last_row, last_col,
+                           bank_side_are_accounts=False):
     bottom = min(header_row + NUMERIC_LOOKAHEAD, last_row)
     found = 0
     for column in range(1, last_col + 1):
         if column == payee_col:
             continue
-        if not is_account_heading(_text(_cell(values, header_row, column))):
+        if not is_account_heading(_text(_cell(values, header_row, column)),
+                                  bank_side_are_accounts):
             continue
         for row in range(header_row + 1, bottom + 1):
             if is_number_value(_cell(values, row, column)):
                 found += 1
                 break
     return found
+
+
+def row_has_bookkeeping_heading(values, row, last_col):
+    """R8.7 (round 2b): does this row hold at least one bookkeeping heading
+    (the full R2.5 + R8.1 list) in another column? Distinguishes a bank-side
+    paste (Particulars next to PAID) from a title-row sheet (Name: + a name)."""
+    for column in range(1, last_col + 1):
+        if is_bookkeeping_heading(_text(_cell(values, row, column))):
+            return True
+    return False
 
 
 def first_payee_row(values, first_row, last_row, last_col):
@@ -163,6 +198,19 @@ def first_payee_row(values, first_row, last_row, last_col):
             if is_payee_heading(_text(_cell(values, row, column))):
                 return row
     return 0
+
+
+def is_bank_statement_row(values, row, last_col):
+    """R8.6: a header row is a bank statement when it holds all of
+    PARTICULARS, CODE and REFERENCE (the NZ bank export columns) - even when
+    it also has a code or payee heading. BALANCE alone does not decide
+    (round 2b): a cashbook keeps a running balance."""
+    seen = set()
+    for column in range(1, last_col + 1):
+        norm = norm_heading(_text(_cell(values, row, column)))
+        if norm:
+            seen.add(norm)
+    return all(word in seen for word in BANK_STATEMENT_ALL)
 
 
 def date_key(value):
@@ -279,7 +327,7 @@ def blank_payee_reason(count):
 
 
 def _read_horizontal(values, file_label, sheet_name, header_row, last_row,
-                     last_col, chart, header_map):
+                     last_col, chart, header_map, bank_side_are_accounts=False):
     payee_col = _find_column(values, header_row, last_col, is_payee_heading)
     if payee_col == 0:
         return [_skip_row(file_label, sheet_name, header_row, "Horizontal",
@@ -308,7 +356,7 @@ def _read_horizontal(values, file_label, sheet_name, header_row, last_row,
         for column in range(1, last_col + 1):
             if column == payee_col:
                 continue
-            if not is_account_heading(headings[column]):
+            if not is_account_heading(headings[column], bank_side_are_accounts):
                 continue
             value = _cell(values, row, column)
             if is_number_value(value):
@@ -383,30 +431,47 @@ def scan_sheet(values, file_label, sheet_name, chart, header_map=None,
         return _no_table(file_label, sheet_name)
 
     last_col = min(last_col, MAX_COLUMNS)
+    # R10.2 (round 2d): the accountant's Skip is written before anything else,
+    # whatever the sheet holds - a skip on a sheet whose detection fails must
+    # come back as `skipped by the accountant`, not as a scan reason, or the
+    # skip would evaporate on the next scan.
+    if forced == "SKIP":
+        return _no_table(file_label, sheet_name, ACCOUNTANT_SKIP)
     layout, header_row = detect_layout(values, 1, last_row, last_col)
+    if header_row > 0 and not forced and is_bank_statement_row(values, header_row, last_col):
+        # R8.6: the header row belongs to a bank statement. A forced layout
+        # reads it as today; otherwise one Row-0 line names the override.
+        return _no_table(file_label, sheet_name, BANK_STATEMENT_REASON)
     if header_row == 0 and forced in ("VERTICAL", "HORIZONTAL"):
         header_row = first_payee_row(values, 1, last_row, last_col)
         if header_row == 0:
             return _no_table(file_label, sheet_name,
                              "no payee heading in the first 30 rows - Layout cannot be forced")
     if header_row == 0:
+        payee_row = first_payee_row(values, 1, last_row, last_col)
+        if payee_row > 0 and row_has_bookkeeping_heading(values, payee_row, last_col):
+            # R8.7: a payee heading with at least one bookkeeping heading
+            # beside it, but no table qualified - only bank-side columns sit
+            # next to the payee. A forced layout never reaches this branch:
+            # it reads above, or reports that it cannot.
+            return _no_table(file_label, sheet_name, PAYEE_ONLY_REASON)
         return _no_table(file_label, sheet_name)
 
-    if forced == "SKIP":
-        return SheetScan(file_label, sheet_name, "Skip", header_row,
-                         [_skip_row(file_label, sheet_name, 0, "Skip",
-                                    ACCOUNTANT_SKIP)], {})
     if forced == "VERTICAL":
         layout = "Vertical"
     elif forced == "HORIZONTAL":
         layout = "Horizontal"
 
+    # R10.1 (round 2b): under a forced Horizontal the bank-side words count as
+    # account columns, so the override promised by the R8.7 reason can read.
+    bank_side_are_accounts = (forced == "HORIZONTAL")
     if layout == "Vertical":
         rows = _read_vertical(values, file_label, sheet_name, header_row,
                               last_row, last_col, chart, header_map)
     else:
         rows = _read_horizontal(values, file_label, sheet_name, header_row,
-                                last_row, last_col, chart, header_map)
+                                last_row, last_col, chart, header_map,
+                                bank_side_are_accounts)
     if forced not in ("VERTICAL", "HORIZONTAL"):
         collapsed = _collapse_if_nothing_to_learn(file_label, sheet_name, rows)
         if collapsed is not rows:
@@ -441,7 +506,9 @@ def _tally(scan, dated):
 
 
 def copy_reason(source, count):
-    return f"copy of {source} ({count} rows)"
+    """R9.4 (round 2): a whole copy names where its rows already sit, not
+    which tab is the original - the ranked sheet may be the later paste."""
+    return f"all {count} rows already on {source}"
 
 
 def partial_copy_reason(source, count):
@@ -513,44 +580,95 @@ def learn_uses(scans):
 
 
 def layout_overrides(history_rows):
-    """Mirror LayoutOverrides: read-sheet layouts, plus a Row-0 Skipped row the
-    accountant changed from Skip to Vertical/Horizontal (R2.6, R10.1)."""
-    overrides = {}
+    """Mirror LayoutOverrides (round 2c): an explicit order per File|Sheet
+    key, so the outcome never depends on row order.
+
+    1. skip   - the accountant typed Skip into the Layout of a row of a read
+                sheet (Status != Skipped), or the ACCOUNTANT_SKIP Row-0 line
+                still shows Layout = Skip;
+    2. force  - a Row-0 Skipped line whose Layout is Vertical/Horizontal:
+                the accountant overrode a left-out sheet or undid a skip;
+    3. pinned - any other row with Layout Vertical/Horizontal (R10.1a): a
+                read sheet keeps its layout.
+
+    Skip wins over everything for that sheet.
+    """
+    skips, forces, pinned = {}, {}, {}
     for row in history_rows:
         key = (row.file.upper(), row.sheet.upper())
-        if row.status != "Skipped":
-            if row.layout:
-                overrides[key] = row.layout
-        elif row.row == 0 and row.layout.upper() in ("VERTICAL", "HORIZONTAL"):
-            overrides[key] = row.layout
-        elif row.reason == ACCOUNTANT_SKIP:
-            overrides[key] = "Skip"
+        layout = row.layout.upper()
+        if row.status != "Skipped" and layout == "SKIP":
+            skips[key] = True
+        elif row.row == 0 and row.reason == ACCOUNTANT_SKIP and layout == "SKIP":
+            skips[key] = True
+        elif row.status == "Skipped" and row.row == 0 and \
+                layout in ("VERTICAL", "HORIZONTAL"):
+            forces.setdefault(key, row.layout)
+        elif layout in ("VERTICAL", "HORIZONTAL"):
+            pinned.setdefault(key, row.layout)
+    overrides = {key: "Skip" for key in skips}
+    for key, layout in forces.items():
+        overrides.setdefault(key, layout)
+    for key, layout in pinned.items():
+        overrides.setdefault(key, layout)
     return overrides
 
 
 def scan_workbook(path, chart, header_map=None, overrides=None):
-    """Read a workbook with openpyxl and scan every sheet, like ScanFile."""
-    import os
+    """Read a workbook with openpyxl and scan every sheet, like ScanFile.
 
-    from openpyxl import load_workbook
+    Mirrors Excel's view of the files (test issue I4): trailing rows whose
+    cells are all empty are dropped the way LastValueRow trims UsedRange, and
+    a .csv is read as a single sheet named after the file stem, truncated to
+    Excel's 31-character tab-name limit.
+    """
+    import csv
+    import os
 
     file_label = os.path.basename(str(path))
     overrides = overrides or {}
+
+    if str(path).lower().endswith(".csv"):
+        values = []
+        with open(str(path), newline="", encoding="utf-8-sig", errors="replace") as handle:
+            for record in csv.reader(handle):
+                values.append([_csv_value(cell) for cell in record])
+        sheet_name = os.path.splitext(file_label)[0][:31]
+        return drop_copies([scan_sheet(values, file_label, sheet_name, chart,
+                                       header_map, _override_for(overrides, file_label, sheet_name))])
+
+    from openpyxl import load_workbook
+
     wb = load_workbook(str(path), data_only=True)
     try:
         scans = []
         for ws in wb.worksheets:
-            last_row = ws.max_row or 0
             last_col = min(ws.max_column or 0, MAX_COLUMNS)
             values = []
-            if last_row and last_col:
+            if ws.max_row and last_col:
                 for row in ws.iter_rows(
-                    min_row=1, max_row=last_row, min_col=1, max_col=last_col
+                    min_row=1, max_row=ws.max_row, min_col=1, max_col=last_col
                 ):
                     values.append([cell.value for cell in row])
-            override = overrides.get((file_label.upper(), ws.title.upper()), "")
+            while values and not any(v is not None and v != "" for v in values[-1]):
+                values.pop()                      # LastValueRow: formatted-but-empty rows
+            override = _override_for(overrides, file_label, ws.title)
             scans.append(scan_sheet(values, file_label, ws.title, chart, header_map,
                                     override))
         return drop_copies(scans)
     finally:
         wb.close()
+
+
+def _override_for(overrides, file_label, sheet_name):
+    return overrides.get((file_label.upper(), sheet_name.upper()), "")
+
+
+def _csv_value(text):
+    """A CSV cell: a float where the text parses as a number, else the text."""
+    if text is None:
+        return None
+    try:
+        return float(text)
+    except (TypeError, ValueError):
+        return text

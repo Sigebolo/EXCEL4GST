@@ -41,6 +41,11 @@ Private Const ACCOUNTANT_SKIP As String = "skipped by the accountant"
 ' A History row as buffered: the nine table columns, then the date key the
 ' copy pass compares (scan-time only, never written to tblHistory, R9).
 Private Const ITEM_DATE As Long = 9
+' R8.6: why a bank statement is left out, and what the accountant sets to read
+' it anyway. The reference model carries the same string.
+Private Const BANK_STATEMENT_REASON As String = "bank statement columns - set Layout to Vertical to read it"
+' R8.7: a payee heading with only bank-side columns next to it.
+Private Const PAYEE_ONLY_REASON As String = "only bank-side columns next to the payee - set Layout to Horizontal to read it"
 
 Private headerMap As Object       ' NormHeading -> chart code or IGNORE
 ' Writing an answer to the mapping list raises Workbook_SheetChange, which
@@ -467,11 +472,19 @@ Private Function LeftOutText(ByVal stats As Object) As String
     For Each key In stats.Keys
         Set skipped = stats(CStr(key))("skipped")
         For Each reasonKey In skipped.Keys
-            If Left$(CStr(reasonKey), 8) = "copy of " Then
+            ' R9.4 (round 2): a whole copy reads "all N rows already on
+            ' <sheet>"; matched by its fixed opening, since N and the sheet
+            ' vary. A partial copy starts with the number, so it does not hit.
+            If Left$(CStr(reasonKey), 4) = "all " And _
+               InStr(1, CStr(reasonKey), " rows already on ", vbBinaryCompare) > 0 Then
                 copySheets = copySheets + CLng(skipped(CStr(reasonKey)))
             ElseIf Left$(CStr(reasonKey), 18) = "no learnable rows:" Then
                 idleSheets = idleSheets + CLng(skipped(CStr(reasonKey)))
-            ElseIf CStr(reasonKey) = "no workpaper table found" Then
+            ElseIf CStr(reasonKey) = "no workpaper table found" _
+                    Or CStr(reasonKey) = BANK_STATEMENT_REASON _
+                    Or CStr(reasonKey) = PAYEE_ONLY_REASON Then
+                ' R10.3: the bank-statement and payee-only reasons are sheets
+                ' with no workpaper table too.
                 notTables = notTables + CLng(skipped(CStr(reasonKey)))
             End If
         Next reasonKey
@@ -721,10 +734,26 @@ Private Sub ScanSheet(ByVal ws As Worksheet, ByVal fileLabel As String, ByVal ov
 
     ' R2.6 / R10.1: the accountant may overrule the detected layout and scan again.
     forced = UCase$(OverrideFor(overrides, fileLabel, ws.Name))
+    ' R10.2 (round 2d): the accountant's Skip is written before anything else,
+    ' whatever the sheet holds - a skip on a sheet whose detection fails must
+    ' come back as `skipped by the accountant`, not as a scan reason, or the
+    ' skip would evaporate on the next scan.
+    If forced = "SKIP" Then
+        WriteHistoryRow fileLabel, ws.Name, 0, "Skip", "", "", "", "Skipped", ACCOUNTANT_SKIP
+        Exit Sub
+    End If
 
     Trace "  rows " & lastRow & " cols " & lastCol & ": detecting layout"
     layoutText = DetectLayout(ws, 1, lastRow, lastCol, headerRow)
     Trace "  layout " & layoutText & ", header row " & headerRow
+    ' R8.6: the header row belongs to a bank statement. A forced layout reads
+    ' it as today; otherwise one Row-0 line names the override.
+    If headerRow > 0 And Len(forced) = 0 Then
+        If IsBankStatementRow(ws, headerRow, lastCol) Then
+            WriteHistoryRow fileLabel, ws.Name, 0, "Skip", "", "", "", "Skipped", BANK_STATEMENT_REASON
+            Exit Sub
+        End If
+    End If
     If headerRow = 0 And (forced = "VERTICAL" Or forced = "HORIZONTAL") Then
         headerRow = FirstPayeeRow(ws, 1, lastRow, lastCol)
         If headerRow = 0 Then
@@ -734,14 +763,22 @@ Private Sub ScanSheet(ByVal ws As Worksheet, ByVal fileLabel As String, ByVal ov
         End If
     End If
     If headerRow = 0 Then
-        WriteHistoryRow fileLabel, ws.Name, 0, "Skip", "", "", "", "Skipped", "no workpaper table found"
+        ' Reaching this branch, forced is "": a forced V/H either read above
+        ' or already exited saying it cannot be forced; a forced Skip has
+        ' already been written above.
+        Dim payeeRow As Long
+        payeeRow = FirstPayeeRow(ws, 1, lastRow, lastCol)
+        ' R8.7 (round 2b): the payee heading must have a bookkeeping heading
+        ' beside it - a bank-side paste, not a title-row sheet like "Name:".
+        If payeeRow > 0 And RowHasBookkeepingHeading(ws, payeeRow, lastCol) Then
+            WriteHistoryRow fileLabel, ws.Name, 0, "Skip", "", "", "", "Skipped", PAYEE_ONLY_REASON
+        Else
+            WriteHistoryRow fileLabel, ws.Name, 0, "Skip", "", "", "", "Skipped", "no workpaper table found"
+        End If
         Exit Sub
     End If
 
-    If forced = "SKIP" Then
-        WriteHistoryRow fileLabel, ws.Name, 0, "Skip", "", "", "", "Skipped", ACCOUNTANT_SKIP
-        Exit Sub
-    ElseIf forced = "VERTICAL" Then
+    If forced = "VERTICAL" Then
         layoutText = "Vertical"
     ElseIf forced = "HORIZONTAL" Then
         layoutText = "Horizontal"
@@ -753,7 +790,10 @@ Private Sub ScanSheet(ByVal ws As Worksheet, ByVal fileLabel As String, ByVal ov
     If layoutText = "Vertical" Then
         ReadVertical ws, fileLabel, headerRow, lastRow, lastCol
     Else
-        ReadHorizontal ws, fileLabel, headerRow, lastRow, lastCol
+        ' R10.1 (round 2b): under a forced Horizontal the bank-side words
+        ' count as account columns, so the override can read the sheet.
+        ReadHorizontal ws, fileLabel, headerRow, lastRow, lastCol, _
+                       (forced = "HORIZONTAL")
     End If
 
     ' R8.4: a forced layout shows every row; otherwise a sheet that teaches
@@ -887,7 +927,8 @@ Private Function BlankPayeeReason(ByVal count As Long) As String
 End Function
 
 Private Sub ReadHorizontal(ByVal ws As Worksheet, ByVal fileLabel As String, ByVal headerRow As Long, _
-                           ByVal lastRow As Long, ByVal lastCol As Long)
+                           ByVal lastRow As Long, ByVal lastCol As Long, _
+                           Optional ByVal bankSideAreAccounts As Boolean = False)
     Dim block As Variant
     Dim payeeCol As Long
     Dim r As Long
@@ -932,7 +973,7 @@ Private Sub ReadHorizontal(ByVal ws As Worksheet, ByVal fileLabel As String, ByV
 
             For c = 1 To lastCol
                 If c <> payeeCol Then
-                    If IsAccountHeading(headings(c)) Then
+                    If IsAccountHeading(headings(c), bankSideAreAccounts) Then
                         If IsNumberValue(BlockValue(block, blockRow, c)) Then
                             numericCount = numericCount + 1
                             chosen = headings(c)
@@ -981,6 +1022,48 @@ Private Function FirstPayeeRow(ByVal ws As Worksheet, ByVal firstRow As Long, By
             End If
         Next c
     Next r
+End Function
+
+' R8.7 (round 2b): does this row hold at least one bookkeeping heading (the
+' full R2.5 + R8.1 list) in another column? Distinguishes a bank-side paste
+' (Particulars next to PAID) from a title-row sheet (Name: + a name).
+' Mirrors row_has_bookkeeping_heading.
+Private Function RowHasBookkeepingHeading(ByVal ws As Worksheet, ByVal row As Long, _
+                                          ByVal lastCol As Long) As Boolean
+    Dim c As Long
+
+    For c = 1 To lastCol
+        If IsBookkeepingHeading(SafeText(ws.Cells(row, c).Value)) Then
+            RowHasBookkeepingHeading = True
+            Exit Function
+        End If
+    Next c
+End Function
+
+' R8.6: a header row is a bank statement when it holds all of PARTICULARS,
+' CODE and REFERENCE (the NZ bank export columns) - even when it also has a
+' code or payee heading. BALANCE alone does not decide (round 2b): a cashbook
+' keeps a running balance. Mirrors is_bank_statement_row.
+Private Function IsBankStatementRow(ByVal ws As Worksheet, ByVal headerRow As Long, _
+                                    ByVal lastCol As Long) As Boolean
+    Dim c As Long
+    Dim norm As String
+    Dim particulars As Boolean
+    Dim code As Boolean
+    Dim reference As Boolean
+
+    For c = 1 To lastCol
+        norm = NormHeading(SafeText(ws.Cells(headerRow, c).Value))
+        Select Case norm
+            Case "PARTICULARS"
+                particulars = True
+            Case "CODE"
+                code = True
+            Case "REFERENCE"
+                reference = True
+        End Select
+    Next c
+    IsBankStatementRow = (particulars And code And reference)
 End Function
 
 ' Value2 gives a date as its serial day; text dates compare as normalised text.
@@ -1187,8 +1270,11 @@ Private Sub DropCopies(ByVal firstIndex As Long)
                     End If
                 Next srcName
                 If copies = cand(s) Then
+                    ' R9.4 (round 2): the ranked sheet may be the later paste,
+                    ' so the line says where the rows are, not which tab is
+                    ' the original.
                     full(s) = True
-                    reason(s) = "copy of " & best & " (" & copies & " rows)"
+                    reason(s) = "all " & copies & " rows already on " & best
                 Else
                     reason(s) = copies & " row(s) already on " & best
                 End If
@@ -1944,9 +2030,13 @@ End Function
 Private Function LayoutOverrides() As Object
     Dim history As ListObject
     Dim overrides As Object
+    Dim skipSheets As Object
+    Dim forceSheets As Object
+    Dim pinnedSheets As Object
     Dim i As Long
     Dim key As String
     Dim layoutText As String
+    Dim vKey As Variant
 
     Set overrides = CreateObject("Scripting.Dictionary")
     Set history = Tbl(T_HISTORY)
@@ -1955,23 +2045,45 @@ Private Function LayoutOverrides() As Object
         Exit Function
     End If
 
+    ' R2.6, R10.1, R10.1a (round 2c): an explicit order per File|Sheet key,
+    ' so the outcome never depends on row order.
+    '   1. skip   - the accountant typed Skip into the Layout of a row of a
+    '               read sheet (Status <> Skipped), or the ACCOUNTANT_SKIP
+    '               Row-0 line still shows Layout = Skip;
+    '   2. force  - a Row-0 Skipped line whose Layout is Vertical/Horizontal:
+    '               the accountant overrode a left-out sheet or undid a skip;
+    '   3. pinned - any other row with Layout Vertical/Horizontal (R10.1a):
+    '               a read sheet keeps its layout.
+    ' Skip wins over everything for that sheet.
+    Set skipSheets = CreateObject("Scripting.Dictionary")
+    Set forceSheets = CreateObject("Scripting.Dictionary")
+    Set pinnedSheets = CreateObject("Scripting.Dictionary")
     For i = 1 To DataRows(history)
-        ' Only a layout the accountant set on a sheet that was read counts as an
-        ' override. A skip written by the scan itself must not stop the next
-        ' scan from detecting that sheet.
         key = OverrideKey(CellText(history, i, "File"), CellText(history, i, "Sheet"))
-        layoutText = CellText(history, i, "Layout")
-        If CellText(history, i, "Status") <> "Skipped" Then
-            If Len(layoutText) > 0 Then overrides(key) = layoutText
+        layoutText = UCase$(CellText(history, i, "Layout"))
+        If CellText(history, i, "Status") <> "Skipped" And layoutText = "SKIP" Then
+            skipSheets(key) = True
         ElseIf Val(CellText(history, i, "Row")) = 0 And _
-               (UCase$(layoutText) = "VERTICAL" Or UCase$(layoutText) = "HORIZONTAL") Then
-            ' R10.1: a sheet the scan left out has one Row-0 line; the
-            ' accountant changing its Layout from Skip is the override.
-            overrides(key) = layoutText
-        ElseIf CellText(history, i, "Reason") = ACCOUNTANT_SKIP Then
-            overrides(key) = "Skip"
+               CellText(history, i, "Reason") = ACCOUNTANT_SKIP And layoutText = "SKIP" Then
+            skipSheets(key) = True
+        ElseIf CellText(history, i, "Status") = "Skipped" And _
+               Val(CellText(history, i, "Row")) = 0 And _
+               (layoutText = "VERTICAL" Or layoutText = "HORIZONTAL") Then
+            forceSheets(key) = CellText(history, i, "Layout")
+        ElseIf layoutText = "VERTICAL" Or layoutText = "HORIZONTAL" Then
+            If Not pinnedSheets.Exists(key) Then pinnedSheets(key) = CellText(history, i, "Layout")
         End If
     Next i
+
+    For Each vKey In skipSheets.Keys
+        overrides(CStr(vKey)) = "Skip"
+    Next vKey
+    For Each vKey In forceSheets.Keys
+        If Not overrides.Exists(CStr(vKey)) Then overrides(CStr(vKey)) = CStr(forceSheets(CStr(vKey)))
+    Next vKey
+    For Each vKey In pinnedSheets.Keys
+        If Not overrides.Exists(CStr(vKey)) Then overrides(CStr(vKey)) = CStr(pinnedSheets(CStr(vKey)))
+    Next vKey
 
     Set LayoutOverrides = overrides
 End Function
@@ -2069,18 +2181,37 @@ Private Function IsPayeeHeading(ByVal text As String) As Boolean
                                 ChrW$(&H63CF) & ChrW$(&H8FF0) & "|")
 End Function
 
-Private Function IsBookkeepingHeading(ByVal text As String) As Boolean
-    ' The second line: bank-side columns of a statement paste - the money
-    ' moved, not the account it was coded to (R8.1).
-    IsBookkeepingHeading = InNormList(NormHeading(text), "|DATE|REF|REFERENCE|AMOUNT|TOTAL|TOTALS|" & _
-                                      "BANK|BALANCE|GST|NET|GROSS|MONTH|NOTES|COMMENT|TYPE|TRANTYPE|" & _
-                                      "PAID|RECEIVED|DEBIT|DEBITS|CREDIT|CREDITS|WITHDRAWAL|WITHDRAWALS|" & _
-                                      "DEPOSIT|DEPOSITS|MONEYIN|MONEYOUT|")
+' R2.5: structure and money columns that never hold a coding decision,
+' whatever the layout.
+Private Function IsLedgerHeading(ByVal text As String) As Boolean
+    IsLedgerHeading = InNormList(NormHeading(text), "|DATE|REF|REFERENCE|AMOUNT|TOTAL|TOTALS|" & _
+                                 "BANK|BALANCE|GST|NET|GROSS|MONTH|NOTES|COMMENT|TYPE|TRANTYPE|")
 End Function
 
-' R8.1, R8.2: an account column has a heading, and not a bookkeeping one.
-Private Function IsAccountHeading(ByVal text As String) As Boolean
+' R8.1: bank-side columns of a statement paste - the money moved, not the
+' account it was coded to. Under a forced Horizontal (R10.1) they count as
+' account columns, so the override can read the sheet.
+Private Function IsBankSideHeading(ByVal text As String) As Boolean
+    IsBankSideHeading = InNormList(NormHeading(text), "|PAID|RECEIVED|DEBIT|DEBITS|CREDIT|CREDITS|" & _
+                                   "WITHDRAWAL|WITHDRAWALS|DEPOSIT|DEPOSITS|MONEYIN|MONEYOUT|")
+End Function
+
+' The full bookkeeping list the R8.1/R8.2 rules use: both lists together.
+Private Function IsBookkeepingHeading(ByVal text As String) As Boolean
+    IsBookkeepingHeading = (IsLedgerHeading(text) Or IsBankSideHeading(text))
+End Function
+
+' R8.1, R8.2, R10.1: an account column has a heading, and not a bookkeeping
+' one - except that a forced Horizontal reads the bank-side words as accounts,
+' so the override promised by the R8.7 reason can actually read the sheet. The
+' R2.5 ledger words never count.
+Private Function IsAccountHeading(ByVal text As String, _
+                                  Optional ByVal bankSideAreAccounts As Boolean = False) As Boolean
     If Len(NormHeading(text)) = 0 Then Exit Function
+    If bankSideAreAccounts And IsBankSideHeading(text) Then
+        IsAccountHeading = True
+        Exit Function
+    End If
     IsAccountHeading = Not IsBookkeepingHeading(text)
 End Function
 
@@ -2307,8 +2438,15 @@ Private Sub FlushHistoryRows()
 
     lo.Resize lo.Range.Resize(lo.HeaderRowRange.Rows.Count + existing + n, lo.Range.Columns.Count)
     Set target = lo.DataBodyRange.Rows(existing + 1).Resize(n, cols)
-    ' Codes are identifiers: "0100" must stay "0100".
+    ' Codes are identifiers: "0100" must stay "0100". Sheet names like the
+    ' month tab "202104" are identifiers too - written as numbers they come
+    ' back from the History table as 202104.0 and the next scan cannot find
+    ' the sheet's overrides (R10.1a).
     target.Columns(RequireCol(lo, "Code")).NumberFormat = "@"
+    target.Columns(RequireCol(lo, "File")).NumberFormat = "@"
+    target.Columns(RequireCol(lo, "Sheet")).NumberFormat = "@"
+    target.Columns(RequireCol(lo, "Payee")).NumberFormat = "@"
+    target.Columns(RequireCol(lo, "Heading")).NumberFormat = "@"
     target.Value = arr
     Set pendingRows = Nothing
 End Sub

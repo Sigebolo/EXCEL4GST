@@ -12,9 +12,14 @@ Two shapes are made:
   that is not in the chart;
 * vertical - one transaction per row with a Code column, including an empty
   code and the out-of-chart code ``999``.
+
+Round-2 shapes (R8.6, R8.7, I4): an NZ bank export sheet (and its row-6
+variant inside a macro workpaper), a debit-only horizontal sheet, a sheet
+with formatted-but-empty trailing rows, and the bank export as .csv.
 """
 
 import datetime as dt
+from pathlib import Path
 
 from openpyxl import Workbook
 from openpyxl.styles import Font
@@ -252,3 +257,104 @@ def write_undated_copies(path, partial=False):
     if partial:
         second.append(["NEW VENDOR LTD", "Bodycorp"])
     wb.save(path)
+
+
+# --- Round 2 shapes (R8.6, R8.7, I4) -----------------------------------------
+
+# The NZ bank export columns the real-folder test saw. Synthetic data only: the
+# headings are the shape, the rows are invented vendors.
+BANK_EXPORT_HEADER = (
+    "Transaction Date", "Processed Date", "Type", "Details", "Particulars",
+    "Code", "Reference", "Amount", "Balance", "To/From Account Number",
+    "Conversion Charge", "Foreign Currency Amount",
+)
+BANK_EXPORT_ROWS = (
+    ("2024-10-01", "2024-10-01", "EFTPOS", "CAFE SUPPLY CO", "CAFE SUPPLY CO",
+     "D0", "INV 41", -18.50, 5120.40, "02-1234-5678901", None, None),
+    ("2024-10-02", "2024-10-03", "DIRECT CREDIT", "CLIENT PAYMENT", "CLIENT PAYMENT",
+     "K1", "OCT", 1200.00, 6320.40, "01-9876-5432109", None, None),
+    ("2024-10-03", "2024-10-03", "EFTPOS", "PETROL STATION 44", "PETROL STATION 44",
+     "D0", "INV 42", -61.10, 6259.30, "03-2222-1111111", None, None),
+    ("2024-10-05", "2024-10-06", "AUTOMATIC PAYMENT", "CITY PARKING", "CITY PARKING",
+     "D0", "INV 43", -8.00, 6251.30, "02-3333-4444444", 2.50, 18.50),
+    ("2024-10-08", "2024-10-08", "FEE", "MONTHLY A/C FEE", "MONTHLY A/C FEE",
+     "D0", "FEE", -15.00, 6236.30, "02-1234-5678901", None, None),
+)
+
+
+def write_bank_export(path, in_macro_workbook=False):
+    """The NZ bank export shape: one sheet whose header row carries the export
+    columns above (R8.6). ``in_macro_workbook`` puts the same header at row 6
+    under five title rows, the ``bank csv`` variant the real-folder test met
+    inside the V12 macro workpapers."""
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "bank csv" if in_macro_workbook else "Transactions"
+    if in_macro_workbook:
+        for i in range(5):
+            ws.append([f"Bank export (fixture title row {i + 1})" if i == 0 else None])
+    ws.append(list(BANK_EXPORT_HEADER))
+    for row in BANK_EXPORT_ROWS:
+        ws.append([dt.date.fromisoformat(row[0]), dt.date.fromisoformat(row[1])] + list(row[2:]))
+    wb.save(path)
+
+
+def write_debit_horizontal(path):
+    """A horizontal workpaper whose only account column is ``Debit`` (R8.7):
+    every column next to the payee is bookkeeping, so detection finds no
+    table, but the payee heading is there."""
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Debit sheet"
+    ws.append(["Date", "Paid to", "Debit", "GST", "Total"])
+    day = dt.date(2021, 3, 1)
+    for i, (payee, amount) in enumerate((("FUEL STOP NORTH", 60.0),
+                                         ("FUEL STOP SOUTH", 45.5),
+                                         ("PARKING AUTHORITY", 8.0))):
+        ws.append([day + dt.timedelta(days=i), payee, amount, round(amount * 3 / 23, 2), amount])
+    wb.save(path)
+
+
+def write_cashbook(path):
+    """A horizontal cashbook with a running ``Balance`` column (round 2b):
+    BALANCE alone does not make a sheet a bank statement (R8.6), so this is
+    read Horizontal with Ready rows. Rows code to one account each, in either
+    account column."""
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Cashbook"
+    ws.append(["Date", "Paid to", "Amount", "Balance", "Motor vehicle", "Drawing"])
+    day = dt.date(2021, 4, 1)
+    running = 1000.0
+    for i, (payee, amount, heading) in enumerate(
+            (("Z SERVICE STATION", 40.0, "Motor vehicle"),
+             ("PARKING BUILDING", 12.0, "Motor vehicle"),
+             ("SHAREHOLDER DRAWING", 200.0, "Drawing"))):
+        running -= amount
+        motor = -amount if heading == "Motor vehicle" else None
+        drawing = -amount if heading == "Drawing" else None
+        ws.append([day + dt.timedelta(days=i), payee, -amount, running, motor, drawing])
+    wb.save(path)
+
+
+def write_trailing_blank_rows(path):
+    """A coding sheet followed by formatted-but-empty rows: Excel's
+    UsedRange/LastValueRow trims them, so the reference model must too (I4)."""
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Coding"
+    ws.append(["Date", "Description", "Amount", "Code"])
+    ws.append([dt.date(2021, 3, 1), "SPARK NZ BROADBAND", -95.0, "450"])
+    for i in range(30):                     # formatted but empty: never learned
+        ws.append([None, None, None, None])
+    wb.save(path)
+
+
+def write_bank_export_csv(path):
+    """The same export as .csv: RunScan reads CSVs, so the reference model
+    must too, with Excel's 31-character tab-name truncation (I4, I6)."""
+    lines = [",".join(BANK_EXPORT_HEADER)]
+    for row in BANK_EXPORT_ROWS:
+        cells = [row[0], row[1]] + [("" if cell is None else str(cell)) for cell in row[2:]]
+        lines.append(",".join(cells))
+    Path(path).write_text("\r\n".join(lines) + "\r\n", encoding="utf-8")

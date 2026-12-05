@@ -1,4 +1,4 @@
-# Requirements: Harden the "Eat old workpapers" scan
+﻿# Requirements: Harden the "Eat old workpapers" scan
 
 Status: approved by the owner 2026-12-05 (redesign; supersedes the first draft, see
 `redesign-review.md`). Owner: Sigebolo.
@@ -49,6 +49,14 @@ Every automatic decision stays overridable, except "this row is a copy".
   (Layout `Skip`). A sheet with at least one candidate keeps every row, Split rows
   included (R3.6). A forced layout (R10.1) is never collapsed.
 - R8.5 The tab name SHALL NOT decide anything.
+- R8.6 (round 2, real-folder test I1) A header row that holds all of `PARTICULARS`, `CODE`
+  and `REFERENCE` (the NZ bank export columns) is a bank statement, even when it has a code
+  or payee heading. `BALANCE` alone does not decide: a cashbook workpaper often keeps a
+  running balance. Unless a layout is forced, the sheet SHALL be
+  one Row-0 line `bank statement columns - set Layout to Vertical to read it`.
+- R8.7 (round 2, OCR MED) WHEN no header row qualifies but a row in the first 30 has a payee
+  heading and at least one bookkeeping heading (R2.5, R8.1) beside it, the Row-0 reason SHALL be `only bank-side columns next to the payee - set Layout
+  to Horizontal to read it` instead of `no workpaper table found`.
 
 ### R9 Copies: the same transaction on another tab counts once
 
@@ -61,7 +69,8 @@ Every automatic decision stays overridable, except "this row is a copy".
   sheet holds at least n rows of that identity.
 - R9.3 A copy SHALL NOT be written to History and SHALL NOT add `Uses`.
 - R9.4 WHEN every candidate of a sheet is a copy, THEN the sheet SHALL be one Row-0 line
-  `copy of <sheet> (N rows)`. WHEN only some are, its other rows stay and one Row-0 line
+  `all N rows already on <sheet>` (round 2, OCR LOW: the ranked sheet may be the later
+  paste, so the line says where the rows are, not which tab is the original). WHEN only some are, its other rows stay and one Row-0 line
   `N row(s) already on <sheet>` is added.
 - R9.5 Repeats within one sheet SHALL NOT be folded: each is a History row and a use
   (R5.3, R7.2 unchanged).
@@ -73,11 +82,16 @@ Every automatic decision stays overridable, except "this row is a copy".
   `Vertical` or `Horizontal`, SHALL be an override on the next scan. WHEN detection found
   no header row, a forced layout reads from the first row with a payee heading; WHEN there
   is none, the Row-0 line says the Layout cannot be forced. A forced layout does not
-  bypass R9.
+  bypass R9. Under a forced `Horizontal`, the R8.1 bank-side headings (`PAID`, `DEBIT`, …)
+  count as account columns, so the override can actually read the sheet; `DATE`, `GST`,
+  `BALANCE`, `TOTAL` and the other R2.5 words still never do.
+- R10.1a A row whose Layout is `Vertical` or `Horizontal` SHALL keep that layout on the next
+  scan whatever its Status, so a forced sheet whose rows are all skipped stays forced.
 - R10.2 An accountant's `Skip` SHALL be written as a Row-0 line `skipped by the accountant`
   and SHALL stay in force on later scans until the accountant changes that Layout.
 - R10.3 The Finish summary SHALL add `Left out: C copy sheet(s), E sheet(s) with nothing to
-  learn, T sheet(s) with no workpaper table.`, computed from History rows only. The
+  learn, T sheet(s) with no workpaper table.`, computed from History rows only. T counts the
+  R8.6 and R8.7 reasons as well as `no workpaper table found`. The
   per-file Audit row keeps listing skip reasons (R5.7).
 - R10.4 No scan-time state other than the History table SHALL be read by Finish.
 
@@ -89,12 +103,16 @@ Synthetic shape replicas (`tests/fixtures_history.py`, committed) carry the cont
 |---|---|
 | `Raw` bank paste, `1234-5678` statement paste, `GST From IRD` title-row sheet | one Row-0 `no workpaper table found` each; no `PAID` heading anywhere |
 | `Coding&Sorting` | Vertical, 6 candidates, `SPARK` three times |
-| `paste-Sorted` | `copy of Coding&Sorting (6 rows)` |
-| `Coding&Sorting (2)` horizontal re-cut | `copy of Coding&Sorting (4 rows)` |
+| `paste-Sorted` | `all 6 rows already on Coding&Sorting` |
+| `Coding&Sorting (2)` horizontal re-cut | `all 4 rows already on Coding&Sorting` |
 | `202104` month tab, `Payee coding` tab | read normally |
 | split-heavy horizontal sheet | candidates kept, Split rows listed |
-| undated copy / partial copy | `copy of Coding (2 rows)` / `2 row(s) already on Coding` |
+| undated copy / partial copy | `all 2 rows already on Coding` / `2 row(s) already on Coding` |
 | Row-0 override on `Raw` | read as Horizontal; on `paste-Sorted` still a copy |
+| NZ bank export (`Details`, `Particulars`, `Code`, `Reference`, `Amount`, `Balance`) | one Row-0 R8.6 line; Layout=Vertical reads it |
+| Debit-only horizontal sheet | one Row-0 R8.7 line; Layout=Horizontal reads it, `Debit` as the heading |
+| title-row sheet (`Name:` + a name, no bookkeeping heading) | `no workpaper table found` |
+| horizontal cashbook with a `Balance` column | read Horizontal (not a bank statement) |
 
 Excel parity: the real macros on the same fixtures produce the same History rows as the
 reference model, and a copied sheet adds no `Uses`.

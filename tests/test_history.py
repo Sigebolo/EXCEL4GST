@@ -230,7 +230,14 @@ def test_vba_vocabulary_matches_the_reference_model():
         set(reference.CODE_HEADING_WORDS)
     assert _vba_list_words(source, "Private Function IsPayeeHeading(") == \
         set(reference.PAYEE_HEADING_WORDS)
-    assert _vba_list_words(source, "Private Function IsBookkeepingHeading(") == \
+    # The bookkeeping list is split (round 2b): the ledger words and the
+    # bank-side words live in separate functions, each parity-checked, and
+    # their union is still the full bookkeeping list.
+    assert _vba_list_words(source, "Private Function IsLedgerHeading(") == \
+        set(reference.LEDGER_HEADING_WORDS)
+    assert _vba_list_words(source, "Private Function IsBankSideHeading(") == \
+        set(reference.BANK_SIDE_HEADING_WORDS)
+    assert set(reference.LEDGER_HEADING_WORDS) | set(reference.BANK_SIDE_HEADING_WORDS) == \
         set(reference.BOOKKEEPING_HEADING_WORDS)
     assert _vba_list_words(source, "Private Function IsTotalRow(") == \
         set(reference.TOTAL_ROW_WORDS)
@@ -257,9 +264,15 @@ def test_bank_pastes_and_title_rows_are_not_workpaper_tables(tmp_path):
     fixtures.write_v8_shapes(path)
     sheets = _by_sheet(reference.scan_workbook(path, CHART))
 
-    for name in ("Raw", "1234-5678", "GST From IRD"):
+    # Round 2, tightened in round 2b: a sheet with a payee heading AND a
+    # bookkeeping heading beside it (Particulars next to PAID) gets the R8.7
+    # reason; a title-row sheet (Name: + a name, no bookkeeping heading) goes
+    # back to the bare "no workpaper table found".
+    for name in ("Raw", "1234-5678"):
         assert sheets[name].layout == "Skip", name
-        assert _row0_reason(sheets[name]) == "no workpaper table found", name
+        assert _row0_reason(sheets[name]) == reference.PAYEE_ONLY_REASON, name
+    assert sheets["GST From IRD"].layout == "Skip"
+    assert _row0_reason(sheets["GST From IRD"]) == "no workpaper table found"
     every_heading = {reference.norm_heading(row.heading)
                      for scan in sheets.values() for row in scan.rows}
     assert "PAID" not in every_heading
@@ -373,21 +386,132 @@ def test_accountant_skip_survives_the_next_scan(tmp_path):
     assert reference.layout_overrides(history)[("V8.XLSX", "202104")] == "Skip"
 
 
+def test_accountant_skips_a_read_sheet_by_typing_skip(tmp_path):
+    """Round 2c: the way an accountant actually skips a sheet that was READ -
+    typing Skip into the Layout of one of its rows. The next scan writes one
+    ACCOUNTANT_SKIP line, and a third scan keeps it."""
+    path = tmp_path / "v8.xlsx"
+    fixtures.write_v8_shapes(path)
+    key = ("V8.XLSX", "202104")
+    scans = reference.scan_workbook(path, CHART)
+    history = [r._replace(layout="Skip") if r.sheet == "202104" else r
+               for scan in scans for r in scan.rows]
+    assert reference.layout_overrides(history)[key] == "Skip"
+
+    second = reference.scan_workbook(path, CHART, overrides={key: "Skip"})
+    second_history = [row for scan in second for row in scan.rows]
+    skip_lines = [r for r in second_history if r.sheet == "202104"]
+    assert len(skip_lines) == 1
+    assert skip_lines[0].reason == reference.ACCOUNTANT_SKIP
+    assert skip_lines[0].row == 0
+    assert reference.layout_overrides(second_history)[key] == "Skip"
+
+    third = reference.scan_workbook(path, CHART,
+                                    overrides=reference.layout_overrides(second_history))
+    third_lines = [r for r in (row for scan in third for row in scan.rows)
+                   if r.sheet == "202104"]
+    assert len(third_lines) == 1
+    assert third_lines[0].reason == reference.ACCOUNTANT_SKIP
+
+
+def test_accountant_skip_on_the_first_or_last_row(tmp_path):
+    """Round 2c: Skip wins over everything for that sheet, however the rows
+    are ordered - typing Skip on the last row and on the first row both work,
+    even when other rows pin Vertical."""
+    path = tmp_path / "v8.xlsx"
+    fixtures.write_v8_shapes(path)
+    key = ("V8.XLSX", "202104")
+    scans = reference.scan_workbook(path, CHART)
+    rows_202104 = [r for scan in scans for r in scan.rows if r.sheet == "202104"]
+    others = [r for scan in scans for r in scan.rows if r.sheet != "202104"]
+
+    last = others + rows_202104[:-1] + [rows_202104[-1]._replace(layout="Skip")]
+    assert reference.layout_overrides(last)[key] == "Skip"
+    first = others + [rows_202104[0]._replace(layout="Skip")] + rows_202104[1:]
+    assert reference.layout_overrides(first)[key] == "Skip"
+
+    # Even with a Vertical row pinned beside it, Skip wins.
+    mixed = others + rows_202104[:-1] + [rows_202104[-1]._replace(layout="Skip")]
+    mixed = [r._replace(layout="Vertical") if r.sheet == "202104" and r.layout != "Skip"
+             else r for r in mixed]
+    assert reference.layout_overrides(mixed)[key] == "Skip"
+
+
+def test_accountant_skip_line_set_back_to_vertical_reads_again(tmp_path):
+    """Round 2c: changing the ACCOUNTANT_SKIP line's Layout to Vertical
+    undoes the skip - the sheet is read again."""
+    path = tmp_path / "v8.xlsx"
+    fixtures.write_v8_shapes(path)
+    key = ("V8.XLSX", "202104")
+    scans = reference.scan_workbook(path, CHART, overrides={key: "Skip"})
+    history = [r._replace(layout="Vertical") if r.sheet == "202104" else r
+               for scan in scans for r in scan.rows]
+    assert reference.layout_overrides(history)[key] == "Vertical"
+
+
+def test_accountant_skip_survives_on_a_left_out_sheet(tmp_path):
+    """Round 2d (OCR P1): a Skip on a sheet the scan leaves out (no header
+    row) must come back as `skipped by the accountant` on the next scan and
+    the one after - not as the R8.7 / no-table scan reason, which would let
+    the skip evaporate."""
+    path = tmp_path / "debit.xlsx"
+    fixtures.write_debit_horizontal(path)
+    key = ("DEBIT.XLSX", "DEBIT SHEET")
+    scans = reference.scan_workbook(path, CHART, overrides={key: "Skip"})
+    history = [row for scan in scans for row in scan.rows]
+    skip_lines = [r for r in history if r.sheet == "Debit sheet"]
+    assert len(skip_lines) == 1
+    assert skip_lines[0].reason == reference.ACCOUNTANT_SKIP
+    assert skip_lines[0].row == 0
+    assert reference.layout_overrides(history)[key] == "Skip"
+
+    third = reference.scan_workbook(
+        path, CHART, overrides=reference.layout_overrides(history))
+    third_lines = [r for r in (row for scan in third for row in scan.rows)
+                   if r.sheet == "Debit sheet"]
+    assert len(third_lines) == 1
+    assert third_lines[0].reason == reference.ACCOUNTANT_SKIP
+
+
+def test_accountant_skip_beats_the_bank_statement_reason(tmp_path):
+    """Round 2d: a forced Skip on a bank-statement sheet (R8.6) writes the
+    ACCOUNTANT_SKIP line, not the R8.6 reason."""
+    path = tmp_path / "bank_export.xlsx"
+    fixtures.write_bank_export(path)
+    key = ("BANK_EXPORT.XLSX", "TRANSACTIONS")
+    scans = reference.scan_workbook(path, CHART, overrides={key: "Skip"})
+    rows = [r for scan in scans for r in scan.rows]
+    assert len(rows) == 1
+    assert rows[0].reason == reference.ACCOUNTANT_SKIP
+
+
 def test_vba_mirrors_the_hardening_rules():
     source = VBA_HISTORY.read_text(encoding="utf-8")
     for name in ("Private Sub DropCopies(", "Private Function DateKey(",
                  "Private Function FirstPayeeRow(", "Private Sub CollapseIfNothingToLearn(",
-                 "Private Function IsAccountHeading("):
+                 "Private Function IsAccountHeading(", "Private Function IsBankStatementRow(",
+                 "Private Function RowHasBookkeepingHeading(",
+                 "Private Function IsBankSideHeading(", "Private Function IsLedgerHeading("):
         assert name in source, name
     assert '"no learnable rows: "' in source
-    assert '"copy of "' in source
+    assert '"all "' in source and '" rows already on "' in source
+    assert '" row(s) already on "' in source
+    assert reference.BANK_STATEMENT_REASON in source
+    assert reference.PAYEE_ONLY_REASON in source
     assert ACCOUNTANT_SKIP_VBA in source
     # Nothing scan-time survives into Finish: no fold/replay state.
     for gone in ("dupCounts", "FoldedFor", "seenKeys", "triagedList"):
         assert gone not in source, gone
     assert "LeftOutText(stats)" in _vba_proc(source, "Private Function FinishText(")
     overrides = _vba_proc(source, "Private Function LayoutOverrides(")
-    assert '"Row"' in overrides and "ACCOUNTANT_SKIP" in overrides
+    assert "VERTICAL" in overrides and "HORIZONTAL" in overrides
+    assert "ACCOUNTANT_SKIP" in overrides
+    # Round 2c: the explicit per-key order - Skip wins over force and pin.
+    assert "skipSheets" in overrides and "forceSheets" in overrides \
+        and "pinnedSheets" in overrides
+    flush = _vba_proc(source, "Private Sub FlushHistoryRows(", ender="\nEnd Sub")
+    for column in ("File", "Sheet", "Payee", "Heading", "Code"):
+        assert f'RequireCol(lo, "{column}")' in flush, column
 
 
 ACCOUNTANT_SKIP_VBA = 'ACCOUNTANT_SKIP As String = "skipped by the accountant"'
@@ -401,3 +525,160 @@ def test_accountant_can_undo_their_own_skip(tmp_path):
     history = [r._replace(layout="Vertical") if r.sheet == "202104" else r
                for scan in scans for r in scan.rows]
     assert reference.layout_overrides(history)[key] == "Vertical"
+
+
+# --- Round 2: bank statements, payee-only sheets, copy wording (R8.6-R10.3) --
+
+def test_bank_export_is_one_row0_line_and_the_override_reads_it(tmp_path):
+    """R8.6: the NZ bank export header is a bank statement even though its
+    CODE column matches the code-heading word; Layout=Vertical reads it."""
+    path = tmp_path / "bank_export.xlsx"
+    fixtures.write_bank_export(path)
+    scan = _single(path)
+    assert scan.layout == "Skip"
+    assert _row0_reason(scan) == reference.BANK_STATEMENT_REASON
+
+    sheets = _by_sheet(reference.scan_workbook(path, CHART,
+                                               overrides={("BANK_EXPORT.XLSX", "TRANSACTIONS"): "Vertical"}))
+    read = sheets["Transactions"]
+    assert read.layout == "Vertical"
+    candidates = [r for r in read.rows if r.status in ("Ready", "Needs mapping")]
+    assert len(candidates) == 5
+    # The bank's own CODE column is the code column: every row needs mapping.
+    assert all(r.status == "Needs mapping" for r in candidates)
+
+
+def test_bank_csv_variant_inside_a_macro_workbook_is_skipped(tmp_path):
+    """The real-folder shape: five title rows, the bank header at row 6."""
+    path = tmp_path / "bank_macro.xlsx"
+    fixtures.write_bank_export(path, in_macro_workbook=True)
+    scan = _single(path)
+    assert scan.layout == "Skip"
+    assert _row0_reason(scan) == reference.BANK_STATEMENT_REASON
+
+
+def test_real_coding_table_with_code_heading_is_not_a_bank_statement(tmp_path):
+    """The coding table's header (Date, Paid to, PAID, GST, CODE, MEMO, TAX,
+    Client) has no BALANCE and no all-three bank trio: still read Vertical."""
+    path = tmp_path / "v8.xlsx"
+    fixtures.write_v8_shapes(path)
+    sheets = _by_sheet(reference.scan_workbook(path, CHART))
+    assert sheets["Coding&Sorting"].layout == "Vertical"
+
+
+def test_debit_only_horizontal_sheet_gets_the_payee_only_reason(tmp_path):
+    """R8.7: a payee heading with only bank-side columns next to it names the
+    Horizontal override instead of 'no workpaper table found'. Under the
+    override the Debit column is read as an account column (R10.1, round 2b):
+    candidate rows land with heading Debit."""
+    path = tmp_path / "debit.xlsx"
+    fixtures.write_debit_horizontal(path)
+    scan = _single(path)
+    assert scan.layout == "Skip"
+    assert _row0_reason(scan) == reference.PAYEE_ONLY_REASON
+
+    sheets = _by_sheet(reference.scan_workbook(path, CHART,
+                                               overrides={("DEBIT.XLSX", "DEBIT SHEET"): "Horizontal"}))
+    read = sheets["Debit sheet"]
+    assert read.layout == "Horizontal"
+    ready = [r for r in read.rows if r.status in ("Ready", "Needs mapping")]
+    assert len(ready) == 3
+    assert all(r.heading == "Debit" for r in ready)
+
+
+def test_forced_horizontal_reads_the_paid_column_of_raw(tmp_path):
+    """R10.1 (round 2b): a forced Horizontal reads bank-side words as account
+    columns. The Raw bank paste gives candidates under PAID; GST, a bookkeeping
+    word of the R2.5 list, never does."""
+    path = tmp_path / "v8.xlsx"
+    fixtures.write_v8_shapes(path)
+    sheets = _by_sheet(reference.scan_workbook(path, CHART,
+                                               overrides={("V8.XLSX", "RAW"): "Horizontal"}))
+    raw = sheets["Raw"]
+    assert raw.layout == "Horizontal"
+    candidates = [r for r in raw.rows if r.status in ("Ready", "Needs mapping")]
+    assert candidates
+    assert {r.heading for r in candidates} == {"PAID"}
+
+
+def test_cashbook_with_balance_is_not_a_bank_statement(tmp_path):
+    """R8.6 (round 2b): BALANCE alone does not decide - a cashbook keeps a
+    running balance and is read Horizontal with Ready rows."""
+    path = tmp_path / "cashbook.xlsx"
+    fixtures.write_cashbook(path)
+    scan = _single(path)
+    assert scan.layout == "Horizontal"
+    ready = [r for r in scan.rows if r.status == "Ready"]
+    assert len(ready) == 2
+    assert {r.heading for r in ready} == {"Motor vehicle"}
+
+
+def test_title_row_sheet_without_a_bookkeeping_heading_is_not_payee_only(tmp_path):
+    """R8.7 (round 2b): 'Name:' next to title columns has no bookkeeping
+    heading, so the reason stays 'no workpaper table found'."""
+    rows = [["Name:", "Synthetic Client Ltd"], ["Period", 1.0, 2.0, 3.0]]
+    scan = reference.scan_sheet(rows, "f.xlsx", "Title", CHART)
+    assert scan.layout == "Skip"
+    assert _row0_reason(scan) == "no workpaper table found"
+
+
+def test_sheets_without_a_payee_heading_still_say_no_workpaper_table(tmp_path):
+    """R8.7 fires only when a payee heading exists in the first 30 rows."""
+    rows = [["Q1", 1.0, 2.0, 3.0], ["Q2", 4.0, 5.0, 6.0]]
+    scan = reference.scan_sheet(rows, "f.xlsx", "Totals", CHART)
+    assert scan.layout == "Skip"
+    assert _row0_reason(scan) == "no workpaper table found"
+
+
+def test_copy_reasons_use_the_round2_wording(tmp_path):
+    """R9.4: a whole copy says where its rows already sit; R10.3 counts the
+    new wording as copy sheets in LeftOutText's input."""
+    path = tmp_path / "full.xlsx"
+    fixtures.write_undated_copies(path)
+    sheets = _by_sheet(reference.scan_workbook(path, CHART))
+    assert _row0_reason(sheets["Coding copy"]) == "all 2 rows already on Coding"
+    assert reference.copy_reason("Coding", 2) == "all 2 rows already on Coding"
+    assert reference.partial_copy_reason("Coding", 2) == "2 row(s) already on Coding"
+
+    partial = tmp_path / "partial.xlsx"
+    fixtures.write_undated_copies(partial, partial=True)
+    copy = _by_sheet(reference.scan_workbook(partial, CHART))["Coding copy"]
+    assert _row0_reason(copy) == "2 row(s) already on Coding"
+
+
+def test_v8_fixture_reasons_under_the_round2_wording(tmp_path):
+    """The copy tabs of the v8 workbook under the new R9.4 wording."""
+    path = tmp_path / "v8.xlsx"
+    fixtures.write_v8_shapes(path)
+    sheets = _by_sheet(reference.scan_workbook(path, CHART))
+    assert _row0_reason(sheets["paste-Sorted"]) == "all 6 rows already on Coding&Sorting"
+    assert _row0_reason(sheets["Coding&Sorting (2)"]) == "all 4 rows already on Coding&Sorting"
+    # The bank pastes keep the R8.7 reason; the title-row sheet (round 2b)
+    # has no bookkeeping heading beside Name:, so it stays "no workpaper table".
+    for name in ("Raw", "1234-5678"):
+        assert _row0_reason(sheets[name]) == reference.PAYEE_ONLY_REASON, name
+    assert _row0_reason(sheets["GST From IRD"]) == "no workpaper table found"
+
+
+def test_trailing_empty_rows_are_trimmed_like_excel(tmp_path):
+    """I4: formatted-but-empty trailing rows never become a blank-payee line."""
+    path = tmp_path / "trailing.xlsx"
+    fixtures.write_trailing_blank_rows(path)
+    scan = _single(path)
+    assert scan.layout == "Vertical"
+    assert not any("blank payee" in row.reason for row in scan.rows)
+    assert len([r for r in scan.rows if r.status == "Ready"]) == 1
+
+
+def test_csv_source_is_scanned_with_the_excel_tab_name(tmp_path):
+    """I4/I6: the reference model reads .csv like RunScan does, and names the
+    sheet with Excel's 31-character tab-name truncation."""
+    long_name = "bank export october 2024 final version.csv"
+    path = tmp_path / long_name
+    fixtures.write_bank_export_csv(path)
+    scan = _single(path)
+    assert scan.file == long_name
+    assert scan.sheet == "bank export october 2024 final vers"[:31]
+    assert len(scan.sheet) == 31
+    assert scan.layout == "Skip"
+    assert _row0_reason(scan) == reference.BANK_STATEMENT_REASON
